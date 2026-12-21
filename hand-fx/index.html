@@ -53,6 +53,7 @@
 </div>
 
 <div id="toast"></div>
+<div id="banner" style="position:fixed;top:calc(14px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:9px 16px;border-radius:12px;background:rgba(20,20,24,.85);font-size:13px;display:none;z-index:6;max-width:92vw;text-align:center;border:1px solid rgba(255,255,255,.1)"></div>
 
 <div id="bar"></div>
 
@@ -84,6 +85,7 @@ bar.insertAdjacentHTML('beforeend',
   '<button class="ic" id="snap" title="Photo">&#9711;</button><button class="ic" id="fs" title="Fullscreen">&#9974;</button>');
 function setMode(id) {
   mode = id; hands = []; face = null; smoke.length = 0; trail.length = 0;
+  if (id === 'face') { if (!gotFace && faceM) banner('Loading face model…', 0); } else if (!gotHands) banner('Loading hand model…', 0); else banner('');
   bar.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === id));
 }
 
@@ -108,31 +110,44 @@ $('go').onclick = async () => {
   W = video.videoWidth || 1280; H = video.videoHeight || 720;
   cv.width = W; cv.height = H;
 
-  msg('Loading tracking models…');
   try {
     handsM = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + f });
-    handsM.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    handsM.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
     handsM.onResults(onHands);
-    faceM = new FaceMesh({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/' + f });
-    faceM.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: .6, minTrackingConfidence: .5 });
-    faceM.onResults(onFace);
-    await handsM.initialize();
-    await faceM.initialize();
-  } catch (e) { return fail('Models failed to load. Check your connection.'); }
+  } catch (e) { return fail('Could not start the hand model.'); }
 
   $('intro').style.display = 'none';
+  banner('Loading hand model… first time takes a while on mobile data', 0);
+  setTimeout(() => { if (!gotHands && mode !== 'face') banner('Still loading… keep this page open. Wi-Fi is faster.', 0); }, 40000);
   requestAnimationFrame(render);
   track();
 };
 
-let busy = false;
+let gotHands = false, gotFace = false;
+function banner(t, ms) {
+  const el = $('banner');
+  if (!t) { el.style.display = 'none'; return; }
+  el.textContent = t; el.style.display = 'block';
+  clearTimeout(banner.t); if (ms) banner.t = setTimeout(() => el.style.display = 'none', ms);
+}
+function ensureFace() {
+  if (faceM) return;
+  faceM = new FaceMesh({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/' + f });
+  faceM.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+  faceM.onResults(onFace);
+  banner('Loading face model…', 0);
+}
+
+let busy = false, errShown = false;
 async function track() {
   if (!busy && video.readyState >= 2) {
     busy = true;
     try {
-      if (mode === 'face') await faceM.send({ image: video });
+      if (mode === 'face') { ensureFace(); await faceM.send({ image: video }); }
       else await handsM.send({ image: video });
-    } catch (e) {}
+    } catch (e) {
+      if (!errShown) { errShown = true; banner('Tracking error: ' + (e && e.message || e), 0); }
+    }
     busy = false;
   }
   requestAnimationFrame(track);
@@ -140,6 +155,7 @@ async function track() {
 
 /* ---------- tracking results ---------- */
 function onHands(res) {
+  if (!gotHands) { gotHands = true; if (mode !== 'face') banner(''); }
   const L = res.multiHandLandmarks || [];
   const now = performance.now();
   if (!L.length) { if (now - handSeen > 160) hands = []; return; }
@@ -150,6 +166,7 @@ function onHands(res) {
   hands = nh; handSeen = now;
 }
 function onFace(res) {
+  if (!gotFace) { gotFace = true; if (mode === 'face') banner(''); }
   const L = res.multiFaceLandmarks;
   const now = performance.now();
   if (!L || !L.length) { if (now - faceSeen > 160) face = null; return; }
