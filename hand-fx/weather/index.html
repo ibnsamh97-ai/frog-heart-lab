@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000"><link rel="icon" href="data:,">
+<title>عدسة الطقس · Weather Lens</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"SF Arabic","Geeza Pro",system-ui,sans-serif;color:#fff;touch-action:none;overscroll-behavior:none}
+#v{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0}
+#c{position:fixed;touch-action:none}
+.glass{background:rgba(14,18,26,.5);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.12)}
+#top{position:fixed;top:calc(env(safe-area-inset-top) + 10px);left:10px;right:10px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none;z-index:3}
+#top .grp{display:flex;gap:8px;pointer-events:auto}
+.btn{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:19px;color:#fff;border:0}
+#rec{position:relative}
+#rec::after{content:"";width:18px;height:18px;border-radius:50%;background:#ff3b30;display:block}
+#rec.on::after{border-radius:4px;width:15px;height:15px;animation:p 1s infinite}
+@keyframes p{50%{opacity:.4}}
+#save{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 92px);display:none;padding:11px 20px;border-radius:22px;font-size:15px;font-weight:700;z-index:4;align-items:center;gap:6px;color:#fff;border:0}
+#hint{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 64px);padding:8px 14px;border-radius:16px;font-size:14px;font-weight:600;max-width:86%;text-align:center;transition:opacity .4s;opacity:0;pointer-events:none;z-index:3;line-height:1.5}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 92px);padding:9px 16px;border-radius:18px;font-size:15px;font-weight:700;transition:opacity .35s;opacity:0;pointer-events:none;z-index:3}
+#bar{position:fixed;left:8px;right:8px;bottom:calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:7px;overflow-x:auto;padding:6px;border-radius:26px;scrollbar-width:none;z-index:3}
+#bar::-webkit-scrollbar{display:none}
+#bar button{flex:0 0 auto;padding:8px 13px;border-radius:20px;font-size:14px;font-weight:600;white-space:nowrap;color:#fff;background:rgba(255,255,255,.08);border:0;display:flex;gap:5px;align-items:center}
+#bar button span{font-size:16px}
+#bar button.on{background:#fff;color:#111}
+#intro{position:fixed;inset:0;background:radial-gradient(circle at 50% 25%,#1d3550,#06080c 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:26px;text-align:center;z-index:10}
+#intro h1{margin:0;font-size:30px;letter-spacing:.5px}
+#intro .sub{opacity:.75;font-size:14px;margin-top:-6px}
+#intro ul{list-style:none;padding:0;margin:6px 0;font-size:15px;line-height:2;opacity:.92}
+#go{margin-top:6px;border:0;background:#fff;color:#111;font-size:19px;font-weight:800;padding:14px 46px;border-radius:30px}
+#msg{min-height:20px;font-size:14px;color:#ffb4a8;max-width:90%}
+#helpBox{position:fixed;inset:auto 12px calc(env(safe-area-inset-bottom) + 76px) 12px;display:none;padding:14px 16px;border-radius:20px;font-size:14px;line-height:1.9;z-index:5}
+#helpBox b{color:#9ff0ff}
+#dbg{position:fixed;left:8px;top:calc(env(safe-area-inset-top) + 60px);font:11px ui-monospace,monospace;background:rgba(0,0,0,.5);padding:3px 6px;border-radius:6px;z-index:6;direction:ltr}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+<canvas id="c"></canvas>
+<div id="top">
+  <div class="grp"><button class="btn glass" id="help">؟</button><button class="btn glass" id="menuBtn">☰</button></div>
+  <div class="grp"><button class="btn glass" id="flip">🔄</button><button class="btn glass" id="shot">📸</button><button class="btn glass" id="rec"></button></div>
+</div>
+<div id="hint" class="glass"></div>
+<div id="toast" class="glass"></div>
+<button id="save" class="glass">⬇️ احفظ الفيديو</button>
+<div id="bar" class="glass"></div>
+<div id="helpBox" class="glass">
+<b>☝️ القائمة:</b> ارفع إصبعك السبابة قدام الكاميرا لحظة، تطلع القائمة حوله. ودّي إصبعك على الأيقونة وخليه ثانية (أو قرّب الإبهام) حتى تختار.<br>
+<b>⛈️ رعد:</b> قرّب الإبهام والسبابة تشحن كهربا، فكّهم تنزل صاعقة بمكانهم. أو اضغط على الشاشة.<br>
+<b>🧊 جليد:</b> اقبض إيدك يتجمد الشارع من عندها، افتحها يذوب.<br>
+<b>🌫️ ضباب:</b> امسح العدسة بإيدك.<br>
+<b>🌧️ 🌨️ 🌪️ ☁️:</b> قرصة وسحب لفوق وجوه تغيّر القوة. حركة الإيد تسوي هوا.<br>
+<b>👻 اختفاء:</b> اقبض إيدك تختفي، افتح كفك ترجع. يحتاج الجوال ثابت ويتعلم الخلفية.<br>
+<b>🚗 سيارات:</b> وجّه الكاميرا على الشارع.
+</div>
+<div id="intro">
+  <h1>عدسة الطقس ⛈️</h1>
+  <div class="sub">Weather Lens</div>
+  <ul>
+    <li>🌧️ الشارع يتبلل ويعكس، ورعد وبرق حقيقي</li>
+    <li>🌨️ ثلج يتراكم · 🧊 الشارع يتجمد · 🌫️ ضباب · 🌪️ عجاج</li>
+    <li>☝️ القائمة بإشارة إصبعك · 👻 اختفاء · 🚗 فاحص سيارات</li>
+  </ul>
+  <button id="go">ابدأ</button>
+  <div id="msg"></div>
+  <div style="font-size:12px;opacity:.55;max-width:300px;line-height:1.6">اسمح بالكاميرا وحساس الحركة. شغّل الصوت (طفي الصامت) حتى تسمع الرعد والمطر.</div>
+</div>
+<div id="dbg" style="display:none"></div>
+<script src="mp/hands/hands.js"></script>
+<script>if(location.search.includes('debug'))document.getElementById('dbg').style.display='block'</script>
+<script type="module" src="js/main.js?v=1"></script>
+</body>
+</html>
