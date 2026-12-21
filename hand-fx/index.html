@@ -201,6 +201,10 @@ function render(t) {
   ctx.shadowBlur = 0;
   ctx.save(); ctx.scale(-1, 1); ctx.drawImage(video, -W, 0, W, H); ctx.restore();
 
+  if (mode !== 'face' && !hands.length && gotHands) {
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '600 ' + Math.round(W * .03) + 'px -apple-system,sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Show your open hand', W / 2, H * .18); ctx.textAlign = 'left';
+  }
   if (mode === 'face') fxFace();
   else if (hands.length) {
     if (mode === 'frame') fxFrame();
@@ -291,8 +295,10 @@ function fxFace() {
   const eyeMid = lerp(eyeL, eyeR, .5), mouthMid = lerp(mL, mR, .5);
   const fh = dist(fore, chin), fw = dist(cL, cR);
   // pose estimate (mirrored display: yaw sign flipped)
-  const roll = deg(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x));
-  const yaw = -deg(Math.atan2(cR.z - cL.z, cR.x - cL.x));
+  const [eA, eB] = eyeL.x < eyeR.x ? [eyeL, eyeR] : [eyeR, eyeL];
+  const [cA, cB] = cL.x < cR.x ? [cL, cR] : [cR, cL];
+  const roll = deg(Math.atan2(eB.y - eA.y, eB.x - eA.x));
+  const yaw = -deg(Math.atan2(cB.z - cA.z, cB.x - cA.x));
   const pitch = deg(Math.atan2(chin.z - fore.z, chin.y - fore.y)) * -1;
   const jaw = Math.max(0, Math.round(dist(P(13), P(14)) / fh * 380));
   const range = Math.round(15 * (W * .95) / Math.max(fw, 1));
