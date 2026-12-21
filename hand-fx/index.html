@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hand FX Studio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box;margin:0}
+  html,body{height:100%;background:#000;color:#fff;font-family:-apple-system,"SF Pro Text",Inter,system-ui,sans-serif;overflow:hidden}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+  canvas{max-width:100%;max-height:100%;display:block}
+  video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
+  #bar{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:2px;align-items:center;
+       padding:6px 8px;border-radius:14px;background:rgba(20,20,24,.72);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+       border:1px solid rgba(255,255,255,.08);max-width:96vw;overflow-x:auto;scrollbar-width:none}
+  #bar::-webkit-scrollbar{display:none}
+  #bar button{all:unset;cursor:pointer;font-size:12px;padding:7px 11px;border-radius:9px;color:rgba(255,255,255,.65);white-space:nowrap;transition:background .15s,color .15s}
+  #bar button:hover{color:#fff}
+  #bar button.on{background:rgba(255,255,255,.14);color:#fff;font-weight:600}
+  #bar .sep{width:1px;height:18px;background:rgba(255,255,255,.14);margin:0 6px;flex:none}
+  #bar .ic{font-size:14px;padding:7px 9px}
+  #rec.live{color:#ff4d4d}
+  #rec .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ff3b30;vertical-align:-1px}
+  #rec.live .dot{animation:b 1s infinite}
+  @keyframes b{50%{opacity:.25}}
+  #intro{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 30%,#1b1b24,#050507);z-index:5;padding:24px}
+  #card{max-width:420px;width:100%;text-align:center}
+  #card h1{font-size:26px;font-weight:700;letter-spacing:-.02em;margin-bottom:8px}
+  #card p{font-size:14px;line-height:1.6;color:rgba(255,255,255,.62);margin-bottom:10px}
+  #go{all:unset;cursor:pointer;display:inline-block;margin:14px 0 10px;padding:13px 30px;border-radius:999px;background:#fff;color:#000;font-weight:700;font-size:15px}
+  #go[disabled]{opacity:.5;pointer-events:none}
+  #msg{font-size:13px;min-height:20px;color:#9ad1ff}
+  #msg.err{color:#ff8a80}
+  #toast{position:fixed;top:calc(14px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:9px 16px;border-radius:12px;background:rgba(20,20,24,.85);
+         font-size:13px;display:none;z-index:6;border:1px solid rgba(255,255,255,.1)}
+  #toast a{color:#9ad1ff;margin-left:8px}
+  [dir=rtl]{direction:rtl}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" width="1280" height="720"></canvas></div>
+<video id="v" playsinline muted></video>
+
+<div id="intro">
+  <div id="card">
+    <h1>Hand FX Studio</h1>
+    <p>Hand and face tracking effects that run entirely in your browser. Nothing is uploaded; the camera stays on your device.</p>
+    <p dir="rtl">كل شي يشتغل داخل المتصفح. الصورة ما تطلع من جهازك.</p>
+    <button id="go">Start camera</button>
+    <div id="msg"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<div id="bar"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
+let W = 1280, H = 720;
+
+const MODES = [['frame','Frame'],['face','Face'],['xray','X-ray'],['smoke','Smoke'],['moon','Moon'],['trail','Trail']];
+let mode = 'xray';
+let hands = [], handSeen = 0;
+let face = null, faceSeen = 0;
+let handsM, faceM, stream, rec, chunks = [];
+
+/* ---------- toolbar ---------- */
+const bar = $('bar');
+MODES.forEach(([id, label]) => {
+  const b = document.createElement('button');
+  b.textContent = label; b.dataset.m = id;
+  if (id === mode) b.classList.add('on');
+  b.onclick = () => setMode(id);
+  bar.appendChild(b);
+});
+bar.insertAdjacentHTML('beforeend',
+  '<span class="sep"></span><button id="rec" title="Record"><span class="dot"></span> Rec</button>' +
+  '<button class="ic" id="snap" title="Photo">&#9711;</button><button class="ic" id="fs" title="Fullscreen">&#9974;</button>');
+function setMode(id) {
+  mode = id; hands = []; face = null; smoke.length = 0; trail.length = 0;
+  bar.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === id));
+}
+
+/* ---------- start ---------- */
+const msg = t => { $('msg').textContent = t; $('msg').classList.remove('err'); };
+const fail = t => { $('msg').textContent = t; $('msg').classList.add('err'); $('go').disabled = false; };
+
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return fail('Camera is not available here. Open this file in Chrome on a computer, or host it on an https address.');
+  }
+  if (typeof Hands === 'undefined' || typeof FaceMesh === 'undefined') {
+    return fail('Could not load the tracking library. Check your internet connection and try again.');
+  }
+  msg('Asking for camera…');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) { return fail('Camera permission was blocked. Allow it and try again.'); }
+  video.srcObject = stream;
+  await video.play();
+  W = video.videoWidth || 1280; H = video.videoHeight || 720;
+  cv.width = W; cv.height = H;
+
+  msg('Loading tracking models…');
+  try {
+    handsM = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands/' + f });
+    handsM.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    handsM.onResults(onHands);
+    faceM = new FaceMesh({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/' + f });
+    faceM.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    faceM.onResults(onFace);
+    await handsM.initialize();
+    await faceM.initialize();
+  } catch (e) { return fail('Models failed to load. Check your connection.'); }
+
+  $('intro').style.display = 'none';
+  requestAnimationFrame(render);
+  track();
+};
+
+let busy = false;
+async function track() {
+  if (!busy && video.readyState >= 2) {
+    busy = true;
+    try {
+      if (mode === 'face') await faceM.send({ image: video });
+      else await handsM.send({ image: video });
+    } catch (e) {}
+    busy = false;
+  }
+  requestAnimationFrame(track);
+}
+
+/* ---------- tracking results ---------- */
+function onHands(res) {
+  const L = res.multiHandLandmarks || [];
+  const now = performance.now();
+  if (!L.length) { if (now - handSeen > 160) hands = []; return; }
+  const nh = L.map(h => h.map(p => ({ x: (1 - p.x) * W, y: p.y * H })));
+  if (nh.length === hands.length) nh.forEach((h, i) => h.forEach((p, j) => {
+    const q = hands[i][j]; p.x = q.x + (p.x - q.x) * .62; p.y = q.y + (p.y - q.y) * .62;
+  }));
+  hands = nh; handSeen = now;
+}
+function onFace(res) {
+  const L = res.multiFaceLandmarks;
+  const now = performance.now();
+  if (!L || !L.length) { if (now - faceSeen > 160) face = null; return; }
+  const nf = L[0].map(p => ({ x: (1 - p.x) * W, y: p.y * H, z: p.z * W }));
+  if (face) nf.forEach((p, j) => { const q = face[j]; p.x = q.x + (p.x - q.x) * .6; p.y = q.y + (p.y - q.y) * .6; p.z = q.z + (p.z - q.z) * .6; });
+  face = nf; faceSeen = now;
+}
+
+/* ---------- helpers ---------- */
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const deg = r => r * 180 / Math.PI;
+const handSize = h => dist(h[0], h[9]);
+function hull(pts) {
+  pts = pts.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  const cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lo = []; for (const p of pts) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  const up = []; for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  up.pop(); lo.pop(); return lo.concat(up);
+}
+function bbox(pts) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+
+/* ---------- render loop ---------- */
+let last = performance.now();
+function render(t) {
+  const dt = Math.min(50, t - last) / 16.67; last = t;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.shadowBlur = 0;
+  ctx.save(); ctx.scale(-1, 1); ctx.drawImage(video, -W, 0, W, H); ctx.restore();
+
+  if (mode === 'face') fxFace();
+  else if (hands.length) {
+    if (mode === 'frame') fxFrame();
+    if (mode === 'xray') fxXray();
+    if (mode === 'moon') fxMoon(t);
+  }
+  if (mode === 'smoke') fxSmoke(dt);
+  if (mode === 'trail') fxTrail(t);
+  requestAnimationFrame(render);
+}
+
+/* ---------- Frame ---------- */
+function brackets(b, len, lw, col) {
+  ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = 'square';
+  const c = [[b.x0, b.y0, 1, 1], [b.x1, b.y0, -1, 1], [b.x0, b.y1, 1, -1], [b.x1, b.y1, -1, -1]];
+  for (const [x, y, sx, sy] of c) {
+    ctx.beginPath(); ctx.moveTo(x, y + sy * len); ctx.lineTo(x, y); ctx.lineTo(x + sx * len, y); ctx.stroke();
+  }
+}
+function fxFrame() {
+  hands.forEach((h, i) => {
+    const bb = bbox(h), pad = handSize(h) * .35;
+    const b = { x0: bb.x0 - pad, y0: bb.y0 - pad, x1: bb.x1 + pad, y1: bb.y1 + pad };
+    ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 1; ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    brackets(b, 22, 3, '#fff');
+    // ruler ticks
+    ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let x = b.x0; x < b.x1; x += 12) { ctx.moveTo(x, b.y0); ctx.lineTo(x, b.y0 + ((x - b.x0) % 60 < 1 ? 8 : 4)); }
+    ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = '600 12px ui-monospace,Menlo,monospace';
+    ctx.fillText('HAND 0' + (i + 1) + '  ' + Math.round(b.x1 - b.x0) + 'x' + Math.round(b.y1 - b.y0), b.x0, b.y0 - 8);
+    ctx.fillStyle = '#fff';
+    h.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, 7); ctx.fill(); });
+  });
+}
+
+/* ---------- X-ray ---------- */
+const FING = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]];
+function bone(a, b, r) {
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+  if (L < 3) return;
+  ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(Math.atan2(dy, dx));
+  const g = ctx.createLinearGradient(0, 0, L, 0);
+  g.addColorStop(0, 'rgba(255,238,248,.95)'); g.addColorStop(.5, 'rgba(210,170,205,.5)'); g.addColorStop(1, 'rgba(255,238,248,.95)');
+  ctx.fillStyle = g; ctx.strokeStyle = 'rgba(255,245,252,.85)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 1.1); ctx.quadraticCurveTo(L / 2, -r * .15, L, -r * 1.1);
+  ctx.lineTo(L, r * 1.1); ctx.quadraticCurveTo(L / 2, r * .15, 0, r * 1.1); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  for (const x of [0, L]) { ctx.beginPath(); ctx.ellipse(x, 0, r * 1.15, r * 1.5, 0, 0, 7); ctx.fill(); ctx.stroke(); }
+  ctx.restore();
+}
+function fxXray() {
+  for (const h of hands) {
+    const s = handSize(h), r = Math.max(2.5, s * .06);
+    // dark translucent hand interior
+    const hl = hull(h);
+    ctx.save();
+    ctx.shadowColor = 'rgba(6,10,24,.8)'; ctx.shadowBlur = s * .35;
+    ctx.fillStyle = 'rgba(8,14,32,.5)'; ctx.beginPath();
+    hl.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    // bones glow
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.shadowColor = 'rgba(255,170,225,.9)'; ctx.shadowBlur = 10;
+    const seg = (a, b, k = .07) => bone(lerp(a, b, k), lerp(b, a, k), r);
+    // metacarpals
+    seg(lerp(h[0], h[1], .3), h[2], .05);
+    [5, 9, 13, 17].forEach(i => seg(lerp(h[0], h[i], .22), h[i], .08));
+    // fingers
+    FING.forEach(f => { for (let i = 0; i < 3; i++) seg(h[f[i]], h[f[i + 1]], i === 0 && f[0] === 1 ? .05 : .07); });
+    // carpals
+    [1, 5, 9, 13, 17].forEach(i => { const p = lerp(h[0], h[i], .1); ctx.beginPath(); ctx.ellipse(p.x, p.y, r * 1.8, r * 1.4, 0, 0, 7); ctx.fillStyle = 'rgba(255,230,245,.7)'; ctx.fill(); });
+    ctx.restore();
+    // scan frame
+    const bb = bbox(h), pad = s * .3;
+    brackets({ x0: bb.x0 - pad, y0: bb.y0 - pad, x1: bb.x1 + pad, y1: bb.y1 + pad }, 18, 2, 'rgba(255,255,255,.85)');
+  }
+}
+
+/* ---------- Face ---------- */
+function fxFace() {
+  if (!face) return;
+  const f = face, P = i => f[i];
+  const eyeL = P(33), eyeR = P(263), nose = P(1), chin = P(152), fore = P(10), mL = P(61), mR = P(291), cL = P(234), cR = P(454);
+  const eyeMid = lerp(eyeL, eyeR, .5), mouthMid = lerp(mL, mR, .5);
+  const fh = dist(fore, chin), fw = dist(cL, cR);
+  // pose estimate (mirrored display: yaw sign flipped)
+  const roll = deg(Math.atan2(eyeR.y - eyeL.y, eyeR.x - eyeL.x));
+  const yaw = -deg(Math.atan2(cR.z - cL.z, cR.x - cL.x));
+  const pitch = deg(Math.atan2(chin.z - fore.z, chin.y - fore.y)) * -1;
+  const jaw = Math.max(0, Math.round(dist(P(13), P(14)) / fh * 380));
+  const range = Math.round(15 * (W * .95) / Math.max(fw, 1));
+  // axis lines
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1; ctx.setLineDash([5, 5]);
+  const ax = (a, b, k) => { const d = { x: b.x - a.x, y: b.y - a.y }; ctx.beginPath(); ctx.moveTo(a.x - d.x * k, a.y - d.y * k); ctx.lineTo(b.x + d.x * k, b.y + d.y * k); ctx.stroke(); };
+  ax(fore, chin, .55);
+  ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.8)';
+  ax(eyeL, eyeR, .1); ax(mL, mR, .1);
+  ctx.restore();
+  // boxes
+  const sq = (p, s = 9) => { ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(p.x - s / 2, p.y - s / 2, s, s); };
+  [eyeL, eyeR, mL, mR, nose, chin, fore, cL, cR].forEach(p => sq(p));
+  sq(mouthMid, 7);
+  // readout
+  const bb = bbox(f);
+  const rx = bb.x1 + 24, ry = bb.y0 + 40;
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(rx - 8, ry - 16, 118, 100);
+  ctx.fillStyle = '#fff'; ctx.font = '10px ui-monospace,Menlo,monospace';
+  const rows = [['YAW', yaw.toFixed(1)], ['PITCH', pitch.toFixed(1)], ['ROLL', roll.toFixed(1)], ['JAW', jaw + '%'], ['RANGE', range + ' CM'], ['SIZE', Math.round(bb.w) + 'x' + Math.round(bb.h)]];
+  rows.forEach(([k, v], i) => { ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(k, rx, ry + i * 14); ctx.fillStyle = '#fff'; ctx.textAlign = 'right'; ctx.fillText(v, rx + 102, ry + i * 14); ctx.textAlign = 'left'; });
+  brackets({ x0: bb.x0 - 14, y0: bb.y0 - 14, x1: bb.x1 + 14, y1: bb.y1 + 14 }, 24, 2, 'rgba(255,255,255,.8)');
+}
+
+/* ---------- Smoke ---------- */
+const smoke = [];
+function fxSmoke(dt) {
+  for (const h of hands) {
+    const s = handSize(h);
+    [4, 8, 12, 16, 20].forEach(i => {
+      for (let k = 0; k < 2; k++) smoke.push({ x: h[i].x + (Math.random() - .5) * 6, y: h[i].y, vx: (Math.random() - .5) * .6, vy: -(.6 + Math.random() * 1.1), a: 0, life: 0, max: 70 + Math.random() * 50, r: s * (.08 + Math.random() * .06), seed: Math.random() * 6 });
+    });
+  }
+  if (smoke.length > 1100) smoke.splice(0, smoke.length - 1100);
+  for (let i = smoke.length - 1; i >= 0; i--) {
+    const p = smoke[i]; p.life += dt;
+    if (p.life > p.max) { smoke.splice(i, 1); continue; }
+    p.x += (p.vx + Math.sin(p.life * .08 + p.seed) * .5) * dt; p.y += p.vy * dt; p.vy *= .995; p.r += .55 * dt;
+    const u = p.life / p.max, a = Math.sin(Math.PI * Math.min(1, u * 1.3)) * .16;
+    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+    g.addColorStop(0, 'rgba(225,228,235,' + a + ')'); g.addColorStop(1, 'rgba(225,228,235,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  }
+}
+
+/* ---------- Moon (pinch changes the phase) ---------- */
+const moonC = document.createElement('canvas'); moonC.width = moonC.height = 300;
+const mx = moonC.getContext('2d');
+const craters = Array.from({ length: 14 }, () => { const a = Math.random() * 6.28, d = Math.sqrt(Math.random()) * 105; return [150 + Math.cos(a) * d, 150 + Math.sin(a) * d, 6 + Math.random() * 20]; });
+let phase = 0;
+function drawMoon(ph) {
+  mx.clearRect(0, 0, 300, 300);
+  const g = mx.createRadialGradient(125, 120, 10, 150, 150, 135);
+  g.addColorStop(0, '#fffbe8'); g.addColorStop(1, '#cfc7a5');
+  mx.fillStyle = g; mx.beginPath(); mx.arc(150, 150, 130, 0, 7); mx.fill();
+  craters.forEach(([x, y, r]) => { mx.fillStyle = 'rgba(120,110,80,.22)'; mx.beginPath(); mx.arc(x, y, r, 0, 7); mx.fill(); mx.strokeStyle = 'rgba(255,255,240,.25)'; mx.stroke(); });
+  mx.globalCompositeOperation = 'source-atop';
+  mx.fillStyle = 'rgba(4,6,16,.93)'; mx.beginPath(); mx.arc(150 + ph * 250, 150, 134, 0, 7); mx.fill();
+  mx.globalCompositeOperation = 'source-over';
+}
+function fxMoon(t) {
+  for (const h of hands) {
+    const s = handSize(h);
+    const pinch = Math.min(1, Math.max(0, (dist(h[4], h[8]) / s - .15) / .9));
+    phase += (pinch - phase) * .15; drawMoon(phase * .9);
+    const c = { x: (h[0].x + h[5].x + h[9].x + h[13].x + h[17].x) / 5, y: (h[0].y + h[5].y + h[9].y + h[13].y + h[17].y) / 5 };
+    const R = s * .75, cy = c.y - s * 1.15 + Math.sin(t / 700) * s * .04;
+    const gl = ctx.createRadialGradient(c.x, cy, R * .6, c.x, cy, R * 2.3);
+    gl.addColorStop(0, 'rgba(255,245,200,' + (.35 * (1 - phase * .7)) + ')'); gl.addColorStop(1, 'rgba(255,245,200,0)');
+    ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(c.x, cy, R * 2.3, 0, 7); ctx.fill();
+    ctx.drawImage(moonC, c.x - R, cy - R, R * 2, R * 2);
+  }
+}
+
+/* ---------- Light trail ---------- */
+const trail = [];
+function fxTrail(t) {
+  if (hands.length) trail.push({ x: hands[0][8].x, y: hands[0][8].y, t });
+  while (trail.length && t - trail[0].t > 900) trail.shift();
+  if (trail.length < 2) return;
+  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+  for (let i = 1; i < trail.length; i++) {
+    const a = trail[i - 1], b = trail[i], age = (t - b.t) / 900, k = 1 - age;
+    ctx.strokeStyle = 'hsla(' + ((t / 8 + i * 3) % 360) + ',100%,62%,' + k + ')';
+    ctx.lineWidth = 3 + 12 * k; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 18;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/* ---------- record / photo / fullscreen ---------- */
+const toast = (html, ms = 6000) => { const el = $('toast'); el.innerHTML = html; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = 'none', ms); };
+$('rec').onclick = () => {
+  if (rec && rec.state === 'recording') { rec.stop(); return; }
+  if (!stream) return;
+  const types = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'];
+  const mt = types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+  try { rec = new MediaRecorder(cv.captureStream(30), mt ? { mimeType: mt, videoBitsPerSecond: 8e6 } : undefined); }
+  catch (e) { return toast('Recording is not supported in this browser.'); }
+  chunks = [];
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    $('rec').classList.remove('live');
+    const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    const url = URL.createObjectURL(blob), ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    toast('Saved <a href="' + url + '" download="hand-fx-' + Date.now() + '.' + ext + '">Download clip</a>', 15000);
+  };
+  rec.start(); $('rec').classList.add('live');
+};
+$('snap').onclick = () => cv.toBlob(b => {
+  const url = URL.createObjectURL(b);
+  toast('Photo <a href="' + url + '" download="hand-fx-' + Date.now() + '.png">Download</a>', 10000);
+}, 'image/png');
+$('fs').onclick = () => { const d = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (d.requestFullscreen || d.webkitRequestFullscreen).call(d)); };
+})();
+</script>
+</body>
+</html>
