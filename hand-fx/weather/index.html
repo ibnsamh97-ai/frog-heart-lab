@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#000"><link rel="icon" href="data:,">
-<title>عدسة الطقس · Weather Lens</title>
+<title>عدسة السحر · Magic Lens</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"SF Arabic","Geeza Pro",system-ui,sans-serif;color:#fff;touch-action:none;overscroll-behavior:none}
@@ -52,21 +52,24 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-appl
 <button id="bgBtn" class="glass">📷 احفظ الخلفية</button>
 <div id="bar" class="glass"></div>
 <div id="helpBox" class="glass">
-<b>☝️ القائمة:</b> ارفع إصبعك السبابة قدام الكاميرا لحظة، تطلع القائمة حوله. ودّي إصبعك على الأيقونة وخليه ثانية (أو قرّب الإبهام) حتى تختار.<br>
-<b>⛈️ رعد:</b> قرّب الإبهام والسبابة تشحن كهربا، فكّهم تنزل صاعقة بمكانهم. أو اضغط على الشاشة.<br>
-<b>🧊 جليد:</b> اقبض إيدك يتجمد الشارع من عندها، افتحها يذوب.<br>
-<b>🌫️ ضباب:</b> امسح العدسة بإيدك.<br>
-<b>🌧️ 🌨️ 🌪️ ☁️:</b> قرصة وسحب لفوق وجوه تغيّر القوة. حركة الإيد تسوي هوا.<br>
-<b>👻 اختفاء:</b> اقبض إيدك تختفي، افتح كفك ترجع. يحتاج الجوال ثابت ويتعلم الخلفية.<br>
+<b>✌️ القائمة:</b> ارفع إصبعين (أو السبابة) لحظة، تطلع القائمة. ودّي إصبعك على الأيقونة وخليه ثانية حتى تختار. تفتح قسم: سحر الإيد / الطقس / الوجه / الاختفاء.<br>
+<b>🦴 أشعة الإيد:</b> ارفع إيدك قدام الكاميرا، تشوف عظامها كلها تتحرك وياك.<br>
+<b>🔥 نار:</b> افتح كفك تشتعل، السبابة = شمعة، اقبض تنطفي، ارمِ إيدك بسرعة = كرة نار.<br>
+<b>⚡ كهربا:</b> افتح أصابعك، قرّب الإبهام والسبابة تشحن، فكّهم تطلع صاعقة.<br>
+<b>🎵 قانون:</b> مرّر أصابعك على الأوتار، تنسحب وترن بمقام بيات.<br>
+<b>💀 أشعة الوجه:</b> وجّه الكاميرا على وجه، تطلع الجمجمة والقفص الصدري، افتح حلقك يتحرك الفك.<br>
+<b>👻 اختفاء:</b> خلي الجوال ثابت، يصوّر الخلفية بعد العد، ارجع واقبض إيدك تختفي، اقبضها مرة ثانية ترجع.<br>
+<b>⛈️ الطقس:</b> رعد، مطر، ثلج، جليد، ضباب، غيوم، عجاج، حر.<br>
 <b>🚗 سيارات:</b> وجّه الكاميرا على الشارع.
 </div>
 <div id="intro">
-  <h1>عدسة الطقس ⛈️</h1>
-  <div class="sub">Weather Lens</div>
+  <h1>عدسة السحر ✨</h1>
+  <div class="sub">Magic Lens</div>
   <ul>
-    <li>🌧️ الشارع يتبلل ويعكس، ورعد وبرق حقيقي</li>
-    <li>🌨️ ثلج يتراكم · 🧊 الشارع يتجمد · 🌫️ ضباب · 🌪️ عجاج</li>
-    <li>☝️ القائمة بإشارة إصبعك · 👻 اختفاء · 🚗 فاحص سيارات</li>
+    <li>🦴 أشعة إكس على إيدك · 💀 جمجمة وقفص صدري على الوجه</li>
+    <li>🔥 نار بالإيد · ⚡ كهربا وصواعق · 🎵 قانون تعزف عليه</li>
+    <li>👻 تختفي بالكامل · ⛈️ طقس حقيقي على الشارع · 🚗 سيارات</li>
+    <li>✌️ القائمة بإشارة إصبعين</li>
   </ul>
   <button id="go">ابدأ</button>
   <div id="msg"></div>
@@ -75,6 +78,6 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-appl
 <div id="dbg" style="display:none"></div>
 <script src="mp/hands/hands.js"></script>
 <script>if(location.search.includes('debug'))document.getElementById('dbg').style.display='block'</script>
-<script type="module" src="js/main.js?v=4"></script>
+<script type="module" src="js/main.js?v=6"></script>
 </body>
 </html>

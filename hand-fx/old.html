@@ -1,0 +1,1604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hand FX Studio</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box;margin:0}
+  html,body{height:100%;background:#000;color:#fff;font-family:-apple-system,"SF Pro Text",Inter,system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+  canvas{max-width:100%;max-height:100%;display:block}
+  video{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none}
+  #bar{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:2px;align-items:center;
+       padding:6px 8px;border-radius:14px;background:rgba(20,20,24,.74);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+       border:1px solid rgba(255,255,255,.08);width:min(96vw,760px);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  #bar::-webkit-scrollbar{display:none}
+  #bar button{all:unset;cursor:pointer;flex:none;font-size:12px;padding:8px 11px;border-radius:9px;color:rgba(255,255,255,.62);white-space:nowrap;transition:background .15s,color .15s}
+  #bar button:hover{color:#fff}
+  #bar button.on{background:rgba(255,255,255,.16);color:#fff;font-weight:600}
+  #bar .sep{flex:none;width:1px;height:18px;background:rgba(255,255,255,.16);margin:0 6px}
+  #bar .ic{font-size:14px;padding:8px 9px}
+  #rec.live{color:#ff4d4d}
+  #rec .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#ff3b30;vertical-align:-1px}
+  #rec.live .dot{animation:b 1s infinite}
+  @keyframes b{50%{opacity:.25}}
+  #intro{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 30%,#1b1b24,#050507);z-index:5;padding:24px}
+  #card{max-width:420px;width:100%;text-align:center}
+  #card h1{font-size:26px;font-weight:700;letter-spacing:-.02em;margin-bottom:8px}
+  #card p{font-size:14px;line-height:1.6;color:rgba(255,255,255,.62);margin-bottom:10px}
+  #go{all:unset;cursor:pointer;display:inline-block;margin:14px 0 10px;padding:13px 30px;border-radius:999px;background:#fff;color:#000;font-weight:700;font-size:15px}
+  #go[disabled]{opacity:.5;pointer-events:none}
+  #msg{font-size:13px;min-height:20px;color:#9ad1ff}
+  #msg.err{color:#ff8a80}
+  .pill{position:fixed;left:50%;transform:translateX(-50%);padding:9px 16px;border-radius:12px;background:rgba(20,20,24,.86);font-size:13px;display:none;z-index:6;max-width:92vw;text-align:center;border:1px solid rgba(255,255,255,.1);line-height:1.5}
+  #banner{top:calc(14px + env(safe-area-inset-top))}
+  #toast{top:calc(64px + env(safe-area-inset-top))}
+  #toast a{color:#9ad1ff;margin-left:8px}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" width="720" height="1280"></canvas></div>
+<video id="v" playsinline muted></video>
+
+<div id="intro">
+  <div id="card">
+    <h1>Hand FX Studio</h1>
+    <p>Hand, face and body effects that run entirely in your browser. Nothing is uploaded.</p>
+    <p dir="rtl">كل شي يشتغل داخل المتصفح. الصورة ما تطلع من جهازك.</p>
+    <button id="go">Start camera</button>
+    <div id="msg"></div>
+  </div>
+</div>
+
+<div id="banner" class="pill" dir="auto"></div>
+<div id="toast" class="pill"></div>
+<div id="bar"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+'use strict';
+/* ---- 10-core.js ---- */
+/* ================= core: helpers, state, models ================= */
+const $ = id => document.getElementById(id);
+const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
+const TAU = Math.PI * 2;
+const TEST = new URLSearchParams(location.search).get('test');
+const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/';
+let W = 720, H = 1280;
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rnd = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const deg = r => r * 180 / Math.PI;
+const handSize = h => dist(h[0], h[9]);
+const TIPS = [4, 8, 12, 16, 20];
+const palm = h => ({ x: (h[0].x + h[5].x + h[9].x + h[13].x + h[17].x) / 5, y: (h[0].y + h[5].y + h[9].y + h[13].y + h[17].y) / 5 });
+function upVec(h) { const dx = h[9].x - h[0].x, dy = h[9].y - h[0].y, L = Math.hypot(dx, dy) || 1; return { x: dx / L, y: dy / L }; }
+function openness(h) { const s = handSize(h) || 1; let a = 0; for (const i of TIPS) a += dist(h[i], h[0]); return clamp((a / 5 / s - 1.0) / 0.9, 0, 1); }
+function hull(pts) {
+  pts = pts.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  const cr = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lo = []; for (const p of pts) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  const up = []; for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  up.pop(); lo.pop(); return lo.concat(up);
+}
+function bbox(pts) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+function brackets(b, len, lw, col) {
+  ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = 'square'; ctx.shadowBlur = 0;
+  for (const [x, y, sx, sy] of [[b.x0, b.y0, 1, 1], [b.x1, b.y0, -1, 1], [b.x0, b.y1, 1, -1], [b.x1, b.y1, -1, -1]]) {
+    ctx.beginPath(); ctx.moveTo(x, y + sy * len); ctx.lineTo(x, y); ctx.lineTo(x + sx * len, y); ctx.stroke();
+  }
+  ctx.restore();
+}
+// soft round glow sprite, made once per colour
+const glowCache = {};
+function glowSprite(r, g, b) {
+  const k = r + ',' + g + ',' + b; if (glowCache[k]) return glowCache[k];
+  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+  const gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(.25, `rgba(${r},${g},${b},.55)`); gr.addColorStop(.6, `rgba(${r},${g},${b},.14)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
+  return glowCache[k] = c;
+}
+function glow(x, y, r, col, a = 1) {
+  ctx.globalAlpha = a; ctx.drawImage(glowSprite(col[0], col[1], col[2]), x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1;
+}
+
+/* ---------- modes ---------- */
+const MODES = [
+  ['world', 'World', ['hands'], 'افتح كفك تطلع قائمة عوالم. اختار بإصبع إيدك الثانية، أو اضغط الأيقونة، أو اقرص بإيد وحدة لتغيير العالم'],
+  ['xray', 'X-ray', ['hands'], 'افتح يدك قدام الكاميرا. اضغط الشاشة لتغيير اللون'],
+  ['heart', 'Heart', ['hands'], 'افتح كفك، القلب ينبض فوقها'],
+  ['dna', 'DNA', ['hands'], 'بإيدين: الحلزون يمتد بينهم. بيد وحدة: يطلع فوق الكف'],
+  ['orb', 'Orb', ['hands'], 'بإيدين: باعد بينهم تكبر الكرة، وجمّعهم بسرعة تنفجر'],
+  ['fire', 'Fire', ['hands'], 'افتح كفك'],
+  ['bolt', 'Bolt', ['hands'], 'افتح أصابعك'],
+  ['harp', 'Harp', ['hands'], 'مرّر أصابعك عبر الأوتار. شغّل صوت الموبايل'],
+  ['cloak', 'Cloak', ['seg'], 'ثبّت الموبايل وابتعد عن الكادر ٣ ثواني. بعدها اضغط الشاشة تختفي'],
+  ['clones', 'Clones', ['seg'], 'ابتعد شوية عن الكاميرا وتحرّك'],
+  ['snap', 'Snap', ['seg', 'hands'], 'ثبّت الموبايل وابتعد ٣ ثواني. بعدها اقرص أصابعك أو اضغط الشاشة'],
+  ['frame', 'Frame', ['hands'], 'ارفع يدك'],
+  ['face', 'Face', ['face'], 'بيّن وجهك'],
+  ['smoke', 'Smoke', ['hands'], 'حرّك أصابعك'],
+  ['moon', 'Moon', ['hands'], 'اقرص بين الإبهام والسبابة لتغيير الطور'],
+  ['trail', 'Trail', ['hands'], 'ارسم بسبابتك']
+];
+const MODE = Object.fromEntries(MODES.map(m => [m[0], { id: m[0], label: m[1], need: m[2], hint: m[3] }]));
+const FX = {};            // id -> { draw(t, dt), enter(), tap(), own }
+let mode = 'world';
+if (TEST && MODE[TEST]) mode = TEST;
+
+const bar = $('bar');
+MODES.forEach(([id, label]) => {
+  const b = document.createElement('button');
+  b.textContent = label; b.dataset.m = id; if (id === mode) b.classList.add('on');
+  b.onclick = () => setMode(id); bar.appendChild(b);
+});
+bar.insertAdjacentHTML('beforeend',
+  '<span class="sep"></span><button id="rec"><span class="dot"></span> Rec</button>' +
+  '<button class="ic" id="snapbtn" title="Photo">&#9711;</button><button class="ic" id="fs" title="Fullscreen">&#9974;</button>');
+
+function banner(t, ms) {
+  const el = $('banner'); clearTimeout(banner.t);
+  if (!t) { el.style.display = 'none'; return; }
+  el.textContent = t; el.style.display = 'block';
+  if (ms) banner.t = setTimeout(() => { el.style.display = 'none'; }, ms);
+}
+function toast(html, ms = 6000) {
+  const el = $('toast'); el.innerHTML = html; el.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => { el.style.display = 'none'; }, ms);
+}
+function setMode(id) {
+  if (!MODE[id]) return;
+  mode = id; hands = []; face = null;
+  bar.querySelectorAll('[data-m]').forEach(b => {
+    const on = b.dataset.m === id; b.classList.toggle('on', on);
+    if (on && b.scrollIntoView) { try { b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); } catch (e) {} }
+  });
+  if (FX[id] && FX[id].enter) FX[id].enter();
+  if (needReady()) banner(MODE[id].hint, 4500); else banner('Loading model…', 0);
+}
+
+/* ---------- tracking models (loaded only when a mode needs them) ---------- */
+const models = {}, got = {};
+const NAMES = { hands: 'hand', face: 'face', seg: 'body' };
+function needReady() { return MODE[mode].need.every(n => got[n]); }
+function gotModel(n) { if (got[n]) return; got[n] = true; if (needReady()) banner(MODE[mode].hint, 4500); }
+function ensure(name) {
+  if (models[name]) return;
+  if (name === 'hands') {
+    const m = new Hands({ locateFile: f => CDN + 'hands/' + f });
+    m.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    m.onResults(onHands); models.hands = m;
+  } else if (name === 'face') {
+    const m = new FaceMesh({ locateFile: f => CDN + 'face_mesh/' + f });
+    m.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+    m.onResults(onFace); models.face = m;
+  } else if (name === 'seg') {
+    const m = new SelfieSegmentation({ locateFile: f => CDN + 'selfie_segmentation/' + f });
+    m.setOptions({ modelSelection: 0 });
+    m.onResults(onSeg); models.seg = m;
+  }
+  if (!got[name]) banner('Loading ' + NAMES[name] + ' model… first time takes a while on mobile data', 0);
+}
+
+let hands = [], handSeen = 0, face = null, faceSeen = 0;
+function onHands(res) {
+  gotModel('hands');
+  const L = res.multiHandLandmarks || [], now = performance.now();
+  if (!L.length) { if (now - handSeen > 170) hands = []; return; }
+  const nh = L.map(h => h.map(p => ({ x: (1 - p.x) * W, y: p.y * H })));
+  const used = new Set();
+  nh.forEach(h => {
+    let bi = -1, bd = 1e9;
+    hands.forEach((o, i) => { if (used.has(i)) return; const d = dist(o[0], h[0]); if (d < bd) { bd = d; bi = i; } });
+    if (bi >= 0 && bd < handSize(h) * 1.6) {
+      used.add(bi); const o = hands[bi];
+      for (let j = 0; j < 21; j++) { h[j].x = o[j].x + (h[j].x - o[j].x) * .62; h[j].y = o[j].y + (h[j].y - o[j].y) * .62; }
+    }
+  });
+  nh.sort((a, b) => a[0].x - b[0].x);
+  hands = nh; handSeen = now;
+}
+function onFace(res) {
+  gotModel('face');
+  const L = res.multiFaceLandmarks, now = performance.now();
+  if (!L || !L.length) { if (now - faceSeen > 170) face = null; return; }
+  const nf = L[0].map(p => ({ x: (1 - p.x) * W, y: p.y * H, z: p.z * W }));
+  if (face) nf.forEach((p, j) => { const q = face[j]; p.x = q.x + (p.x - q.x) * .6; p.y = q.y + (p.y - q.y) * .6; p.z = q.z + (p.z - q.z) * .6; });
+  face = nf; faceSeen = now;
+}
+// person mask from the segmentation model, kept at low resolution (the upscale softens its edges)
+const maskC = document.createElement('canvas'), mctx = maskC.getContext('2d');
+let mw = 270, mh = 480, maskT = 0;
+maskC.width = mw; maskC.height = mh;
+function onSeg(res) {
+  gotModel('seg');
+  mctx.clearRect(0, 0, mw, mh); mctx.drawImage(res.segmentationMask, 0, 0, mw, mh); maskT = performance.now();
+}
+
+/* ---------- drawing the camera picture (mirrored) ---------- */
+function drawVideoTo(g, w, h) {
+  if (TEST) {
+    const op = g.globalCompositeOperation;
+    if (op === 'source-over') { testScene(g, w, h, false); return; }
+    const t = document.createElement('canvas'); t.width = w; t.height = h; testScene(t.getContext('2d'), w, h, false); g.drawImage(t, 0, 0); return;
+  }
+  g.save(); g.scale(-1, 1); g.drawImage(video, -w, 0, w, h); g.restore();
+}
+function drawBase() {
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  drawVideoTo(ctx, W, H);
+}
+// canvas c (w x h) <- the person only (video pixels where the mask is on)
+function drawMask(g, w, h) {                 // person shape (alpha) in display orientation
+  if (TEST) { testScene(g, w, h, true); return; }
+  g.save(); g.scale(-1, 1); g.drawImage(maskC, -w, 0, w, h); g.drawImage(maskC, -w, 0, w, h); g.restore();   // twice = a crisper edge
+}
+function personTo(c, w, h) {
+  const g = c.getContext('2d');
+  g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
+  drawMask(g, w, h);
+  g.globalCompositeOperation = 'source-in'; drawVideoTo(g, w, h); g.globalCompositeOperation = 'source-over';
+}
+const scratch = [];
+function scratchCanvas(i) {                  // reusable full-size helper canvases
+  let c = scratch[i]; if (!c) c = scratch[i] = document.createElement('canvas');
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  return c;
+}
+let testNoPerson = false;
+
+/* ---------- synthetic scene for offline testing (?test=mode) ---------- */
+function testScene(g, w, h, maskOnly) {
+  if (!maskOnly) {
+    const gr = g.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, '#7f858f'); gr.addColorStop(.6, '#b3ada3'); gr.addColorStop(1, '#6a6359');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d7dde0'; g.fillRect(w * .62, h * .1, w * .3, h * .6);
+    g.fillStyle = '#5a5248'; g.fillRect(w * .05, h * .14, w * .18, h * .3);
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
+    for (let x = 0; x < w; x += 60) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+    for (let y = 0; y < h; y += 60) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  }
+  if (testNoPerson && !maskOnly) return;
+  const sway = Math.sin(performance.now() / 600) * w * .02;
+  g.fillStyle = maskOnly ? '#fff' : '#30343b';
+  g.beginPath(); g.ellipse(w * .5 + sway, h * .93, w * .45, h * .2, 0, Math.PI, TAU); g.fill();
+  g.fillStyle = maskOnly ? '#fff' : '#b98562'; g.fillRect(w * .44 + sway, h * .6, w * .12, h * .1);
+  g.beginPath(); g.ellipse(w * .5 + sway, h * .55, w * .15, h * .09, 0, 0, TAU); g.fill();
+  if (!maskOnly) { g.fillStyle = '#1e1a18'; g.beginPath(); g.ellipse(w * .5 + sway, h * .485, w * .16, h * .045, 0, Math.PI, TAU); g.fill(); }
+}
+// a typical open hand, normalised 0..1 (y down); the thumb is on the left
+const HAND_T = [[.50, .95], [.38, .86], [.28, .74], [.21, .63], [.15, .53], [.36, .60], [.33, .45], [.31, .34], [.30, .24], [.48, .56], [.48, .39], [.48, .27], [.48, .16], [.60, .59], [.63, .44], [.65, .34], [.66, .25], [.71, .65], [.77, .53], [.80, .45], [.82, .38]];
+function testHand(cx, cy, size, flip, t, curl = 0) {
+  const k = size / .39;
+  return HAND_T.map(([x, y], i) => {
+    let px = (x - .5) * (flip ? -1 : 1), py = y - .6;
+    if (curl && i > 4 && i % 4 !== 1) { const f = (i % 4) / 3; py += curl * f * .12; }
+    return { x: cx + px * k + Math.sin(t / 700 + i) * 1.2, y: cy + py * k + Math.cos(t / 800 + i) * 1.2 };
+  });
+}
+
+/* ---- 20-xray.js ---- */
+/* ================= X-ray: radiograph-style bones inside a scan frame ================= */
+function mulberry(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function profile(keys) {
+  return v => {
+    for (let i = 1; i < keys.length; i++) {
+      if (v <= keys[i][0]) { const a = keys[i - 1], b = keys[i], t = (v - a[0]) / (b[0] - a[0] || 1); return a[1] + (b[1] - a[1]) * (1 - Math.cos(Math.PI * t)) / 2; }
+    }
+    return 0;
+  };
+}
+// half-width profiles along a bone: base (wide) -> shaft (waist) -> head
+const PROF = {
+  prox: [[0, 0], [.02, .6], [.08, .95], [.22, .64], [.5, .45], [.8, .6], [.92, .82], [.985, .62], [1, 0]],
+  mid: [[0, 0], [.02, .55], [.08, .88], [.24, .58], [.5, .42], [.82, .56], [.93, .78], [.985, .6], [1, 0]],
+  dist: [[0, 0], [.02, .6], [.09, .95], [.3, .58], [.55, .4], [.8, .58], [.93, .9], [.985, .5], [1, 0]],
+  meta: [[0, 0], [.02, .55], [.07, .82], [.22, .52], [.5, .36], [.8, .48], [.92, .8], [.985, .78], [1, 0]]
+};
+const SPR_FILL = .76;   // widest part of a sprite, as a fraction of its width
+
+function buildSprite(keys, seed) {
+  const sw = 96, sh = 300, c = document.createElement('canvas'); c.width = sw; c.height = sh;
+  const g = c.getContext('2d'), rng = mulberry(seed), f = profile(keys), cx = sw / 2, hw = sw * .40, steps = 96;
+  const P = new Path2D();
+  for (let i = 0; i <= steps; i++) { const v = i / steps; P.lineTo(cx - f(v) * hw, 4 + v * (sh - 8)); }
+  for (let i = steps; i >= 0; i--) { const v = i / steps; P.lineTo(cx + f(v) * hw, 4 + v * (sh - 8)); }
+  P.closePath();
+  // soft halo
+  g.save(); g.shadowColor = 'rgba(255,255,255,.85)'; g.shadowBlur = 8; g.fillStyle = 'rgba(255,255,255,.30)'; g.fill(P); g.restore();
+  g.save(); g.clip(P);
+  // dense cortex at the edges, lighter marrow in the middle
+  const gr = g.createLinearGradient(cx - hw, 0, cx + hw, 0);
+  gr.addColorStop(0, 'rgba(255,255,255,.98)'); gr.addColorStop(.16, 'rgba(244,248,255,.80)'); gr.addColorStop(.5, 'rgba(190,206,232,.30)');
+  gr.addColorStop(.84, 'rgba(244,248,255,.80)'); gr.addColorStop(1, 'rgba(255,255,255,.98)');
+  g.fillStyle = gr; g.fillRect(0, 0, sw, sh);
+  // denser ends (spongy bone under thin cortex)
+  for (const vy of [.07, .93]) {
+    const rg = g.createRadialGradient(cx, vy * sh, 0, cx, vy * sh, sw * .46);
+    rg.addColorStop(0, 'rgba(255,255,255,.55)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, sw, sh);
+  }
+  // trabecular texture
+  for (let k = 0; k < 260; k++) {
+    const x = cx + (rng() * 2 - 1) * hw, y = rng() * sh, a = (rng() - .5) * 1.3 + Math.PI / 2, l = 3 + rng() * 10;
+    g.strokeStyle = 'rgba(255,255,255,' + (.05 + rng() * .12) + ')'; g.lineWidth = .7 + rng() * 1.3;
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  g.restore();
+  g.lineJoin = 'round'; g.lineWidth = 2.4; g.strokeStyle = 'rgba(255,255,255,.92)'; g.stroke(P);
+  return c;
+}
+function buildCarpal(seed) {
+  const s = 96, c = document.createElement('canvas'); c.width = c.height = s; const g = c.getContext('2d'), rng = mulberry(seed);
+  g.save(); g.shadowColor = 'rgba(255,255,255,.8)'; g.shadowBlur = 8;
+  g.beginPath(); g.ellipse(s / 2, s / 2, s * .34, s * .30, rng(), 0, TAU); g.fillStyle = 'rgba(255,255,255,.3)'; g.fill(); g.restore();
+  g.save(); g.beginPath(); g.ellipse(s / 2, s / 2, s * .34, s * .30, 0, 0, TAU); g.clip();
+  const rg = g.createRadialGradient(s / 2 - 8, s / 2 - 8, 2, s / 2, s / 2, s * .36);
+  rg.addColorStop(0, 'rgba(255,255,255,.95)'); rg.addColorStop(1, 'rgba(200,218,240,.5)'); g.fillStyle = rg; g.fillRect(0, 0, s, s);
+  for (let k = 0; k < 60; k++) { g.strokeStyle = 'rgba(255,255,255,' + (.06 + rng() * .1) + ')'; g.beginPath(); const x = rng() * s, y = rng() * s; g.moveTo(x, y); g.lineTo(x + rng() * 8 - 4, y + rng() * 8 - 4); g.stroke(); }
+  g.restore(); g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,.9)'; g.beginPath(); g.ellipse(s / 2, s / 2, s * .34, s * .30, 0, 0, TAU); g.stroke();
+  return c;
+}
+const SPR = { prox: buildSprite(PROF.prox, 11), mid: buildSprite(PROF.mid, 23), dist: buildSprite(PROF.dist, 37), meta: buildSprite(PROF.meta, 51), car: [buildCarpal(1), buildCarpal(2), buildCarpal(3)] };
+
+const XT = [
+  { name: 'Cool blue', glow: 'rgba(120,190,255,.95)', tint: 'rgba(4,12,34,.50)', scan: '150,200,255' },
+  { name: 'Pink', glow: 'rgba(255,150,210,.95)', tint: 'rgba(30,6,26,.46)', scan: '255,170,220' },
+  { name: 'Green', glow: 'rgba(110,255,170,.95)', tint: 'rgba(2,24,10,.50)', scan: '150,255,190' }
+];
+let xt = 1;
+
+function bone(spr, a, b, ratio) {
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+  if (L < 4) return;
+  const wdt = L * ratio / SPR_FILL;
+  ctx.save(); ctx.translate(a.x, a.y); ctx.rotate(Math.atan2(dy, dx) - Math.PI / 2);
+  ctx.drawImage(spr, -wdt / 2, 0, wdt, L); ctx.restore();
+}
+// soft-tissue outline of a finger: a polygon around a chain of joints
+function fleshPoly(g, pts, hws) {
+  const n = pts.length, Lp = [], Rp = []; let dx = 0, dy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    dx = b.x - a.x; dy = b.y - a.y; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    Lp.push({ x: pts[i].x - dy * hws[i], y: pts[i].y + dx * hws[i] });
+    Rp.push({ x: pts[i].x + dy * hws[i], y: pts[i].y - dx * hws[i] });
+  }
+  g.beginPath(); g.moveTo(Lp[0].x, Lp[0].y);
+  for (const p of Lp) g.lineTo(p.x, p.y);
+  const th = Math.atan2(dy, dx), e = pts[n - 1];
+  g.arc(e.x, e.y, hws[n - 1], th + Math.PI / 2, th - Math.PI / 2, true);
+  for (let i = n - 1; i >= 0; i--) g.lineTo(Rp[i].x, Rp[i].y);
+  g.closePath(); g.fill();
+}
+const fleshC = document.createElement('canvas'); let fg = null;
+function fleshCtx() { if (!fg || fleshC.width !== W || fleshC.height !== H) { fleshC.width = W; fleshC.height = H; fg = fleshC.getContext('2d'); } return fg; }
+
+function xrayLabel(R, anchor, en, ar, fs) {
+  const x = Math.min(W - 10, R.x + R.w - 8);
+  ctx.save(); ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.fillStyle = '#fff'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(anchor.x, anchor.y); ctx.lineTo(x - 2, anchor.y); ctx.stroke();
+  ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 3, 0, TAU); ctx.fill();
+  ctx.textAlign = 'right'; ctx.font = '600 ' + fs + 'px -apple-system,sans-serif'; ctx.fillText(en, x, anchor.y - 5);
+  ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = fs + 'px -apple-system,sans-serif'; ctx.fillText(ar, x, anchor.y + fs + 2);
+  ctx.restore();
+}
+
+function xrayHand(h, t) {
+  const s = handSize(h), w0 = Math.max(1.5, s * .02), T = XT[xt];
+  const bb = bbox(h), pad = s * .34;
+  const x0 = Math.max(0, bb.x0 - pad), y0 = Math.max(0, bb.y0 - pad), x1 = Math.min(W, bb.x1 + pad), y1 = Math.min(H, bb.y1 + pad);
+  const R = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  if (R.w < 20 || R.h < 20) return;
+  const u = upVec(h), perp = { x: -u.y, y: u.x };
+  const thumbSide = ((h[2].x - h[0].x) * perp.x + (h[2].y - h[0].y) * perp.y) >= 0 ? 1 : -1;
+  const tdir = { x: perp.x * thumbSide, y: perp.y * thumbSide };
+  const at = (base, along, side) => ({ x: base.x + u.x * along * s + tdir.x * side * s, y: base.y + u.y * along * s + tdir.y * side * s });
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(R.x, R.y, R.w, R.h); ctx.clip();
+  ctx.fillStyle = T.tint; ctx.fillRect(R.x, R.y, R.w, R.h);
+
+  // soft tissue (flesh) silhouette, drawn opaque on a helper canvas and blended in softly
+  const g = fleshCtx(); g.clearRect(R.x, R.y, R.w, R.h); g.fillStyle = '#fff';
+  const hwF = [4.8, 4.2, 3.7, 3.1].map(k => k * w0);
+  [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]].forEach(f => fleshPoly(g, f.map(i => h[i]), hwF));
+  fleshPoly(g, [h[2], h[3], h[4]], [4.9 * w0, 4.2 * w0, 3.4 * w0]);
+  g.beginPath(); [0, 1, 2, 5, 9, 13, 17].forEach((i, k) => k ? g.lineTo(h[i].x, h[i].y) : g.moveTo(h[i].x, h[i].y)); g.closePath(); g.fill();
+  g.lineWidth = 9.5 * w0; g.lineJoin = 'round'; g.strokeStyle = '#fff'; g.stroke();            // fattens the palm
+  fleshPoly(g, [at(h[0], -.9, 0), at(h[0], 0, 0)], [6.4 * w0, 6.4 * w0]);                        // wrist / forearm
+  ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha = .19; ctx.shadowColor = T.glow; ctx.shadowBlur = w0 * 3.2;
+  ctx.drawImage(fleshC, R.x, R.y, R.w, R.h, R.x, R.y, R.w, R.h);
+  ctx.globalAlpha = 1;
+
+  // bones
+  ctx.shadowColor = T.glow; ctx.shadowBlur = Math.max(4, w0 * 1.5);
+  bone(SPR.meta, at(h[0], -.12, .09 * 1.1), at(h[0], -.95, .095 * 1.1), .18);      // radius (thumb side)
+  bone(SPR.meta, at(h[0], -.12, -.09 * 1.1), at(h[0], -.95, -.1 * 1.1), .15);     // ulna
+  [[.08, .17, 0], [.1, .08, 1], [.11, -.03, 2], [.1, -.13, 0], [.22, .13, 1], [.23, .02, 2], [.22, -.09, 0]].forEach(([al, sd, k]) => {
+    const p = at(h[0], al, sd), r = s * .075; ctx.drawImage(SPR.car[k], p.x - r, p.y - r, r * 2, r * 2);
+  });
+  const lerpP = (a, b, k) => lerp(a, b, k);
+  [5, 9, 13, 17].forEach(i => bone(SPR.meta, lerpP(lerpP(h[0], h[i], .30), h[i], .0), lerpP(h[i], h[0], .06), .175));
+  bone(SPR.meta, lerpP(h[1], h[2], .06), lerpP(h[2], h[1], .08), .24);
+  bone(SPR.prox, lerpP(h[2], h[3], .06), lerpP(h[3], h[2], .07), .27);
+  bone(SPR.dist, lerpP(h[3], h[4], .06), lerpP(h[4], h[3], .02), .35);
+  [[5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]].forEach(f => {
+    bone(SPR.prox, lerpP(h[f[0]], h[f[1]], .06), lerpP(h[f[1]], h[f[0]], .07), .265);
+    bone(SPR.mid, lerpP(h[f[1]], h[f[2]], .07), lerpP(h[f[2]], h[f[1]], .08), .35);
+    bone(SPR.dist, lerpP(h[f[2]], h[f[3]], .07), lerpP(h[f[3]], h[f[2]], .02), .40);
+  });
+  ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'source-over';
+
+  // scan band
+  const sy = R.y + ((t / 2200) % 1) * R.h, bh = R.h * .16;
+  const sg = ctx.createLinearGradient(0, sy - bh, 0, sy + bh);
+  sg.addColorStop(0, 'rgba(' + T.scan + ',0)'); sg.addColorStop(.5, 'rgba(' + T.scan + ',.16)'); sg.addColorStop(1, 'rgba(' + T.scan + ',0)');
+  ctx.fillStyle = sg; ctx.fillRect(R.x, sy - bh, R.w, bh * 2);
+  ctx.restore();
+
+  // frame, ruler ticks, brackets
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.34)'; ctx.lineWidth = 1; ctx.strokeRect(R.x + .5, R.y + .5, R.w - 1, R.h - 1);
+  ctx.beginPath();
+  for (let x = R.x + 10, k = 0; x < R.x + R.w; x += 10, k++) { ctx.moveTo(x, R.y); ctx.lineTo(x, R.y + (k % 5 === 4 ? 9 : 4)); }
+  ctx.stroke(); ctx.restore();
+  brackets({ x0: R.x - 4, y0: R.y - 4, x1: R.x + R.w + 4, y1: R.y + R.h + 4 }, 20, 2.5, '#fff');
+
+  if (s > 110) {
+    const fs = clamp(s * .075, 11, 17);
+    xrayLabel(R, lerp(h[10], h[11], .5), 'Phalanges', 'السلاميات', fs);
+    xrayLabel(R, lerp(h[0], h[9], .55), 'Metacarpals', 'مشطيات اليد', fs);
+    xrayLabel(R, at(h[0], .12, 0), 'Carpals', 'رسغيات', fs);
+  }
+}
+FX.xray = {
+  tap() { xt = (xt + 1) % XT.length; banner('Color: ' + XT[xt].name, 1300); },
+  draw(t) { for (const h of hands) xrayHand(h, t); }
+};
+
+/* ---- 30-basic.js ---- */
+/* ================= basic effects: Frame, Face, Smoke, Moon, Trail ================= */
+FX.frame = {
+  draw() {
+    hands.forEach((h, i) => {
+      const bb = bbox(h), pad = handSize(h) * .35;
+      const b = { x0: bb.x0 - pad, y0: bb.y0 - pad, x1: bb.x1 + pad, y1: bb.y1 + pad };
+      ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      ctx.strokeStyle = 'rgba(255,255,255,.28)'; ctx.lineWidth = 1; ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      brackets(b, 22, 3, '#fff');
+      ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.beginPath();
+      for (let x = b.x0; x < b.x1; x += 12) { ctx.moveTo(x, b.y0); ctx.lineTo(x, b.y0 + ((x - b.x0) % 60 < 1 ? 8 : 4)); }
+      ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '600 12px ui-monospace,Menlo,monospace';
+      ctx.fillText('HAND 0' + (i + 1) + '  ' + Math.round(b.x1 - b.x0) + 'x' + Math.round(b.y1 - b.y0), b.x0, b.y0 - 8);
+      h.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, TAU); ctx.fill(); });
+    });
+  }
+};
+
+FX.face = {
+  draw() {
+    if (!face) return;
+    const f = face, P = i => f[i];
+    const eyeL = P(33), eyeR = P(263), nose = P(1), chin = P(152), fore = P(10), mL = P(61), mR = P(291), cL = P(234), cR = P(454);
+    const mouthMid = lerp(mL, mR, .5), fh = dist(fore, chin), fw = dist(cL, cR);
+    const [eA, eB] = eyeL.x < eyeR.x ? [eyeL, eyeR] : [eyeR, eyeL];
+    const [cA, cB] = cL.x < cR.x ? [cL, cR] : [cR, cL];
+    const roll = deg(Math.atan2(eB.y - eA.y, eB.x - eA.x));
+    const yaw = -deg(Math.atan2(cB.z - cA.z, cB.x - cA.x));
+    const pitch = deg(Math.atan2(chin.z - fore.z, chin.y - fore.y)) * -1;
+    const jaw = Math.max(0, Math.round(dist(P(13), P(14)) / fh * 380));
+    const range = Math.round(15 * (W * .95) / Math.max(fw, 1));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1; ctx.setLineDash([5, 5]);
+    const ax = (a, b, k) => { const d = { x: b.x - a.x, y: b.y - a.y }; ctx.beginPath(); ctx.moveTo(a.x - d.x * k, a.y - d.y * k); ctx.lineTo(b.x + d.x * k, b.y + d.y * k); ctx.stroke(); };
+    ax(fore, chin, .55); ctx.setLineDash([]); ctx.strokeStyle = 'rgba(255,255,255,.8)'; ax(eyeL, eyeR, .1); ax(mL, mR, .1);
+    ctx.restore();
+    const sq = (p, s = 9) => { ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(p.x - s / 2, p.y - s / 2, s, s); };
+    [eyeL, eyeR, mL, mR, nose, chin, fore, cL, cR].forEach(p => sq(p)); sq(mouthMid, 7);
+    const bb = bbox(f), rx = bb.x1 + 24, ry = bb.y0 + 40;
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(rx - 8, ry - 16, 118, 100);
+    ctx.font = '10px ui-monospace,Menlo,monospace';
+    [['YAW', yaw.toFixed(1)], ['PITCH', pitch.toFixed(1)], ['ROLL', roll.toFixed(1)], ['JAW', jaw + '%'], ['RANGE', range + ' CM'], ['SIZE', Math.round(bb.w) + 'x' + Math.round(bb.h)]]
+      .forEach(([k, v], i) => { ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillText(k, rx, ry + i * 14); ctx.fillStyle = '#fff'; ctx.textAlign = 'right'; ctx.fillText(v, rx + 102, ry + i * 14); ctx.textAlign = 'left'; });
+    brackets({ x0: bb.x0 - 14, y0: bb.y0 - 14, x1: bb.x1 + 14, y1: bb.y1 + 14 }, 24, 2, 'rgba(255,255,255,.8)');
+  }
+};
+
+const smoke = [];
+FX.smoke = {
+  enter() { smoke.length = 0; },
+  draw(t, dt) {
+    for (const h of hands) {
+      const s = handSize(h);
+      TIPS.forEach(i => { for (let k = 0; k < 2; k++) smoke.push({ x: h[i].x + rnd(-3, 3), y: h[i].y, vx: rnd(-.3, .3), vy: -rnd(.6, 1.7), life: 0, max: rnd(70, 120), r: s * rnd(.08, .14), seed: rnd(6) }); });
+    }
+    if (smoke.length > 1100) smoke.splice(0, smoke.length - 1100);
+    for (let i = smoke.length - 1; i >= 0; i--) {
+      const p = smoke[i]; p.life += dt;
+      if (p.life > p.max) { smoke.splice(i, 1); continue; }
+      p.x += (p.vx + Math.sin(p.life * .08 + p.seed) * .5) * dt; p.y += p.vy * dt; p.vy *= .995; p.r += .55 * dt;
+      const u = p.life / p.max, a = Math.sin(Math.PI * Math.min(1, u * 1.3)) * .16;
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      g.addColorStop(0, 'rgba(225,228,235,' + a + ')'); g.addColorStop(1, 'rgba(225,228,235,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+    }
+  }
+};
+
+const moonC = document.createElement('canvas'); moonC.width = moonC.height = 300;
+const mx = moonC.getContext('2d');
+const craters = Array.from({ length: 14 }, () => { const a = rnd(TAU), d = Math.sqrt(Math.random()) * 105; return [150 + Math.cos(a) * d, 150 + Math.sin(a) * d, 6 + rnd(20)]; });
+let phase = 0;
+function drawMoon(ph) {
+  mx.clearRect(0, 0, 300, 300);
+  const g = mx.createRadialGradient(125, 120, 10, 150, 150, 135);
+  g.addColorStop(0, '#fffbe8'); g.addColorStop(1, '#cfc7a5');
+  mx.fillStyle = g; mx.beginPath(); mx.arc(150, 150, 130, 0, TAU); mx.fill();
+  craters.forEach(([x, y, r]) => { mx.fillStyle = 'rgba(120,110,80,.22)'; mx.beginPath(); mx.arc(x, y, r, 0, TAU); mx.fill(); mx.strokeStyle = 'rgba(255,255,240,.25)'; mx.stroke(); });
+  mx.globalCompositeOperation = 'source-atop'; mx.fillStyle = 'rgba(4,6,16,.93)'; mx.beginPath(); mx.arc(150 + ph * 250, 150, 134, 0, TAU); mx.fill();
+  mx.globalCompositeOperation = 'source-over';
+}
+FX.moon = {
+  draw(t) {
+    for (const h of hands) {
+      const s = handSize(h), pinch = clamp((dist(h[4], h[8]) / s - .15) / .9, 0, 1);
+      phase += (pinch - phase) * .15; drawMoon(phase * .9);
+      const c = palm(h), R = s * .75, cy = c.y - s * 1.15 + Math.sin(t / 700) * s * .04;
+      ctx.globalCompositeOperation = 'lighter'; glow(c.x, cy, R * 2.3, [255, 245, 200], .45 * (1 - phase * .7)); ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(moonC, c.x - R, cy - R, R * 2, R * 2);
+    }
+  }
+};
+
+const trail = [];
+FX.trail = {
+  enter() { trail.length = 0; },
+  draw(t) {
+    if (hands.length) trail.push({ x: hands[0][8].x, y: hands[0][8].y, t });
+    while (trail.length && t - trail[0].t > 900) trail.shift();
+    if (trail.length < 2) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1], b = trail[i], k = 1 - (t - b.t) / 900;
+      ctx.strokeStyle = 'hsla(' + ((t / 8 + i * 3) % 360) + ',100%,62%,' + k + ')'; ctx.lineWidth = 3 + 12 * k;
+      ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 18; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+};
+
+/* ---- 40-fire-bolt-orb.js ---- */
+/* ================= Fire, Bolt, Orb ================= */
+const dimScene = (r, g, b, a) => { ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = `rgba(${r},${g},${b},${a})`; ctx.fillRect(0, 0, W, H); ctx.restore(); };
+
+/* ---------- Fire ---------- */
+const flames = [];
+const FIRE_COL = [[255, 226, 140], [255, 138, 28], [190, 40, 10]];
+FX.fire = {
+  enter() { flames.length = 0; },
+  draw(t, dt) {
+    const ds = dt * 16.67 / 1000;
+    dimScene(10, 4, 2, .30);
+    for (const h of hands) {
+      const s = handSize(h), u = upVec(h), p = palm(h), o = .35 + .65 * openness(h);
+      const n = Math.max(1, Math.round((4 + 5 * o) * dt));
+      for (let i = 0; i < n; i++) {
+        const a = rnd(TAU), r = Math.sqrt(Math.random()) * .2 * s;
+        flames.push({ x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r, vx: u.x * s * rnd(1.6, 3.2) + rnd(-.25, .25) * s, vy: u.y * s * rnd(1.6, 3.2) + rnd(-.25, .25) * s, life: 0, max: rnd(.55, 1.05), size: s * rnd(.13, .24), seed: rnd(6) });
+      }
+      if (o > .45) [8, 12, 16, 20].forEach(i => {
+        if (Math.random() < .6 * dt) {
+          const d = { x: h[i].x - h[i - 1].x, y: h[i].y - h[i - 1].y }, l = Math.hypot(d.x, d.y) || 1;
+          flames.push({ x: h[i].x, y: h[i].y, vx: d.x / l * s * rnd(.9, 1.8), vy: d.y / l * s * rnd(.9, 1.8) - s * .5, life: 0, max: rnd(.4, .8), size: s * rnd(.07, .13), seed: rnd(6) });
+        }
+      });
+    }
+    if (flames.length > 1400) flames.splice(0, flames.length - 1400);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const h of hands) { const p = palm(h), s = handSize(h), u = upVec(h); glow(p.x + u.x * s * .7, p.y + u.y * s * .7, s * 1.8, [255, 100, 20], .20 + .05 * Math.sin(t / 90)); }
+    for (let i = flames.length - 1; i >= 0; i--) {
+      const f = flames[i]; f.life += ds;
+      if (f.life > f.max) { flames.splice(i, 1); continue; }
+      const u = f.life / f.max;
+      f.x += f.vx * ds; f.y += f.vy * ds; f.vx += Math.sin(t / 130 + f.seed * 3) * f.size * 6 * ds; f.vx *= 1 - .6 * ds; f.vy *= 1 - .6 * ds;
+      const col = u < .25 ? FIRE_COL[0] : u < .6 ? FIRE_COL[1] : FIRE_COL[2];
+      const r = f.size * (1.2 - u * .75), ang = Math.atan2(f.vy, f.vx) + Math.PI / 2;
+      ctx.globalAlpha = (1 - u) * (u < .25 ? .36 : u < .6 ? .5 : .4);
+      ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(ang);
+      ctx.drawImage(glowSprite(col[0], col[1], col[2]), -r * .85, -r * 1.6, r * 1.7, r * 3.2); ctx.restore();
+    }
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+};
+
+/* ---------- Bolt (electric arcs) ---------- */
+function jag(a, b, disp, depth) {
+  if (depth === 0) return [a, b];
+  const m = { x: (a.x + b.x) / 2 + (Math.random() - .5) * disp, y: (a.y + b.y) / 2 + (Math.random() - .5) * disp };
+  return jag(a, m, disp / 2, depth - 1).concat(jag(m, b, disp / 2, depth - 1).slice(1));
+}
+let bolts = [], boltT = 0;
+function genBolts() {
+  const out = [];
+  for (const h of hands) {
+    const s = handSize(h), p = palm(h), tip = i => h[i];
+    [[4, 8], [8, 12], [12, 16], [16, 20]].forEach(([i, j]) => { if (Math.random() < .8) out.push({ pts: jag(tip(i), tip(j), dist(tip(i), tip(j)) * .45, 4), w: 1 }); });
+    [4, 8, 12, 16, 20].forEach(i => { if (Math.random() < .3) out.push({ pts: jag(p, tip(i), s * .35, 4), w: .8 }); });
+    for (let k = 0; k < 3; k++) {
+      const i = TIPS[Math.floor(Math.random() * 5)], d = { x: tip(i).x - p.x, y: tip(i).y - p.y }, l = Math.hypot(d.x, d.y) || 1, a = Math.atan2(d.y, d.x) + rnd(-.9, .9), len = s * rnd(.5, 1.3);
+      const e = { x: tip(i).x + Math.cos(a) * len, y: tip(i).y + Math.sin(a) * len };
+      const main = jag(tip(i), e, len * .5, 5); out.push({ pts: main, w: 1 });
+      const m = main[Math.floor(main.length / 2)], b2 = { x: m.x + Math.cos(a + rnd(-1.1, 1.1)) * len * .5, y: m.y + Math.sin(a + rnd(-1.1, 1.1)) * len * .5 };
+      out.push({ pts: jag(m, b2, len * .3, 4), w: .6 });
+    }
+  }
+  if (hands.length >= 2) {
+    const A = hands[0], B = hands[1], s = handSize(A);
+    for (let k = 0; k < 2; k++) { const i = TIPS[Math.floor(Math.random() * 5)], j = TIPS[Math.floor(Math.random() * 5)]; if (dist(A[i], B[j]) < s * 7 && Math.random() < .7) out.push({ pts: jag(A[i], B[j], dist(A[i], B[j]) * .3, 6), w: 1.3 }); }
+  }
+  return out;
+}
+FX.bolt = {
+  enter() { bolts = []; },
+  draw(t) {
+    dimScene(0, 6, 20, .3);
+    if (t - boltT > 55) { boltT = t; bolts = genBolts(); }
+    const s = hands.length ? handSize(hands[0]) : 200, lw = clamp(s * .025, 1.8, 6);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const flick = .75 + Math.random() * .25;
+    for (const [mult, col] of [[3.4, 'rgba(60,110,255,.22)'], [1.7, 'rgba(140,185,255,.6)'], [.7, 'rgba(255,255,255,.96)']]) {
+      ctx.strokeStyle = col; ctx.globalAlpha = flick;
+      for (const b of bolts) { ctx.lineWidth = lw * mult * b.w; ctx.beginPath(); b.pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke(); }
+    }
+    ctx.globalAlpha = 1;
+    for (const h of hands) { TIPS.forEach(i => glow(h[i].x, h[i].y, s * rnd(.12, .2), [150, 195, 255], .9)); const p = palm(h); glow(p.x, p.y, s * .7, [90, 140, 255], .3); }
+    ctx.restore();
+  }
+};
+
+/* ---------- Orb (energy ball between the hands, blasts when they clap together) ---------- */
+const sparks = []; const orb = { R: 0, cool: 0, blast: null }; let dHist = [];
+function plasmaBall(c, R, t) {
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  glow(c.x, c.y, R * 3.4, [50, 120, 255], .42); glow(c.x, c.y, R * 2.0, [110, 190, 255], .55);
+  const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, R);
+  g.addColorStop(0, 'rgba(255,255,255,.95)'); g.addColorStop(.22, 'rgba(205,238,255,.9)'); g.addColorStop(.65, 'rgba(80,160,255,.55)'); g.addColorStop(1, 'rgba(40,110,255,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, R, 0, TAU); ctx.fill();
+  for (let k = 0; k < 6; k++) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(t / 380 * (k % 2 ? 1 : -1) + k * 1.05); ctx.scale(1, .3 + .09 * k);
+    ctx.strokeStyle = 'rgba(210,235,255,' + (.35 + .1 * (k % 3)) + ')'; ctx.lineWidth = Math.max(1.5, R * .045);
+    ctx.beginPath(); ctx.arc(0, 0, R * (.68 + .05 * k), 0, TAU * .78); ctx.stroke(); ctx.restore();
+  }
+  ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = Math.max(1.4, R * .028);
+  for (let k = 0; k < 3; k++) { const a = rnd(TAU), e = { x: c.x + Math.cos(a) * R * .95, y: c.y + Math.sin(a) * R * .95 }; const pts = jag(c, e, R * .5, 4); ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke(); }
+  ctx.restore();
+}
+FX.orb = {
+  enter() { sparks.length = 0; dHist = []; orb.cool = 0; orb.blast = null; orb.R = 0; },
+  draw(t, dt) {
+    const ds = dt * 16.67 / 1000;
+    let c = null, s = 0, live = false;
+    if (hands.length >= 2) {
+      const a = palm(hands[0]), b = palm(hands[1]); s = (handSize(hands[0]) + handSize(hands[1])) / 2;
+      const d = dist(a, b); c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      dHist.push([t, d]); while (dHist.length && t - dHist[0][0] > 450) dHist.shift();
+      const dmax = Math.max(...dHist.map(e => e[1]));
+      const R = clamp((d - s * .9) * .42, s * .14, s * 1.6); orb.R += (R - orb.R) * .25; live = true;
+      if (!orb.blast && t > orb.cool && d < s * 1.5 && dmax - d > s * 2.0) {
+        orb.blast = { x: c.x, y: c.y, R0: Math.max(orb.R, s * .6), t0: t }; orb.cool = t + 1500;
+        for (let i = 0; i < 90; i++) { const a2 = rnd(TAU), v = s * rnd(1.2, 4.2); sparks.push({ x: c.x, y: c.y, vx: Math.cos(a2) * v, vy: Math.sin(a2) * v, life: 0, max: rnd(.5, 1.2), r: s * rnd(.03, .09) }); }
+        try { playBoom(); } catch (e) {}
+      }
+    } else if (hands.length === 1) {
+      const h = hands[0]; s = handSize(h); const u = upVec(h), p = palm(h); c = { x: p.x + u.x * s * 1.0, y: p.y + u.y * s * 1.0 };
+      orb.R += (s * (.18 + .38 * openness(h)) - orb.R) * .25; live = true; dHist = [];
+    } else { dHist = []; }
+    dimScene(0, 6, 22, .22 + (live ? .1 : 0));
+    if (live && c && !orb.blast && t > orb.cool) {
+      plasmaBall(c, Math.max(8, orb.R), t);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+      for (const h of hands) TIPS.forEach(i => {
+        if (Math.random() < .35) { const pts = jag(c, h[i], dist(c, h[i]) * .25, 5); ctx.strokeStyle = 'rgba(120,190,255,.55)'; ctx.lineWidth = Math.max(1.2, s * .012); ctx.beginPath(); pts.forEach((p, k) => k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke(); }
+        glow(h[i].x, h[i].y, s * .14, [130, 200, 255], .7);
+      });
+      ctx.restore();
+      for (let i = 0; i < 2; i++) { const a = rnd(TAU); sparks.push({ x: c.x + Math.cos(a) * orb.R, y: c.y + Math.sin(a) * orb.R, vx: Math.cos(a) * s * rnd(.2, .9), vy: Math.sin(a) * s * rnd(.2, .9), life: 0, max: rnd(.4, .9), r: s * rnd(.02, .05) }); }
+    }
+    if (orb.blast) {
+      const b = orb.blast, e = (t - b.t0) / 1000;
+      if (e > 1.2) orb.blast = null;
+      else {
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        const fl = Math.max(0, .45 - e * 1.5); if (fl > 0) { ctx.fillStyle = `rgba(190,225,255,${fl})`; ctx.fillRect(0, 0, W, H); }
+        for (const [k, w] of [[1, .26], [.72, .16]]) {
+          const r = b.R0 * (1 + e * 8 * k), a = Math.max(0, 1 - e / (1.0 * k + .15));
+          ctx.strokeStyle = `rgba(170,215,255,${a})`; ctx.lineWidth = Math.max(1, b.R0 * w * (1 - e / 1.2)); ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, TAU); ctx.stroke();
+        }
+        glow(b.x, b.y, b.R0 * (2.5 + e * 6), [120, 190, 255], Math.max(0, .7 - e * .7));
+        ctx.restore();
+      }
+    }
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const p = sparks[i]; p.life += ds; if (p.life > p.max) { sparks.splice(i, 1); continue; }
+      p.x += p.vx * ds; p.y += p.vy * ds; p.vx *= 1 - 1.4 * ds; p.vy *= 1 - 1.4 * ds;
+      glow(p.x, p.y, p.r * 2.6, [170, 220, 255], 1 - p.life / p.max);
+    }
+    ctx.restore();
+  }
+};
+
+/* ---- 50-heart-dna.js ---- */
+/* ================= Heart (anatomical, beating) and DNA helix ================= */
+const BPM = 72;
+function beatPulse(ph) {                       // 0..1 phase -> lub-dub bump
+  const b = (c, w, a) => a * Math.exp(-Math.pow((ph - c) / w, 2));
+  return b(.07, .045, 1) + b(.30, .05, .55);
+}
+function bez(g, p0, p1, p2, p3) { g.beginPath(); g.moveTo(p0[0], p0[1]); g.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]); }
+function tube(g, segs, w, base, hi) {           // a vessel: dark rim, body colour, glossy highlight
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const path = () => { g.beginPath(); segs.forEach((s, i) => { if (i === 0) g.moveTo(s[0][0], s[0][1]); g.bezierCurveTo(s[1][0], s[1][1], s[2][0], s[2][1], s[3][0], s[3][1]); }); };
+  path(); g.strokeStyle = 'rgba(40,0,10,.75)'; g.lineWidth = w + 4; g.stroke();
+  path(); g.strokeStyle = base; g.lineWidth = w; g.stroke();
+  path(); g.strokeStyle = hi; g.lineWidth = w * .26; g.translate(-w * .16, -w * .06); g.stroke(); g.translate(w * .16, w * .06);
+}
+function drawHeartShape(g) {
+  const RED = '#c4283a', REDHI = 'rgba(255,170,170,.55)', BLU = '#5a6cc4', BLUHI = 'rgba(190,200,255,.5)';
+  // vessels behind the heart
+  tube(g, [[[-50, -50], [-52, -84], [-50, -108], [-48, -140]]], 22, BLU, BLUHI);                     // superior vena cava
+  tube(g, [[[26, -88], [6, -104], [-14, -104], [-34, -96]]], 14, BLU, BLUHI);                         // right pulmonary artery
+  // aorta: ascending + arch + branches
+  [[[6, -124], [2, -160]], [[24, -127], [26, -162]], [[42, -124], [52, -154]]].forEach(([a, b]) => tube(g, [[a, [a[0], a[1] - 12], [b[0], b[1] + 12], b]], 9, RED, REDHI));
+  tube(g, [[[-8, -48], [-10, -88], [-2, -122], [26, -128]], [[26, -128], [54, -132], [72, -100], [74, -62]]], 26, RED, REDHI);
+  // pulmonary trunk and its left branch
+  tube(g, [[[16, -46], [18, -66], [22, -80], [30, -92]]], 22, BLU, BLUHI);
+  tube(g, [[[30, -92], [50, -100], [70, -92], [90, -80]]], 14, BLU, BLUHI);
+
+  // ventricles
+  const body = new Path2D();
+  body.moveTo(-64, -40); body.bezierCurveTo(-92, -4, -84, 52, -36, 88); body.bezierCurveTo(-10, 106, 14, 114, 28, 102);
+  body.bezierCurveTo(64, 82, 94, 22, 82, -22); body.bezierCurveTo(76, -42, 42, -54, 8, -52); body.bezierCurveTo(-22, -54, -50, -54, -64, -40); body.closePath();
+  const gr = g.createRadialGradient(-26, -14, 8, -6, 10, 138);
+  gr.addColorStop(0, '#e2525e'); gr.addColorStop(.45, '#b81f34'); gr.addColorStop(1, '#5e0a1c');
+  g.fillStyle = gr; g.fill(body); g.lineWidth = 2.5; g.strokeStyle = 'rgba(50,0,10,.8)'; g.stroke(body);
+  g.save(); g.clip(body);
+  // dividing groove with fat
+  [[[12, -48], [16, -6], [22, 46], [28, 98]], [[-14, -48], [-48, -18], [-60, 24], [-36, 74]]].forEach(c => {
+    bez(g, ...c); g.strokeStyle = 'rgba(255,208,140,.30)'; g.lineWidth = 15; g.lineCap = 'round'; g.stroke();
+    bez(g, ...c); g.strokeStyle = 'rgba(40,0,8,.35)'; g.lineWidth = 3; g.stroke();
+  });
+  // surface vessels (arteries red, veins blue)
+  const vess = (pts, w, col) => { bez(g, ...pts); g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.stroke(); };
+  vess([[12, -46], [18, -8], [24, 44], [28, 96]], 5, '#ff6a6a'); vess([[18, -4], [40, 6], [58, 24], [70, 44]], 3.2, '#ff6a6a'); vess([[22, 40], [44, 50], [58, 62], [64, 72]], 3, '#ff6a6a');
+  vess([[-14, -46], [-48, -18], [-60, 24], [-36, 72]], 5, '#ff6a6a'); vess([[-52, 6], [-40, 18], [-24, 28], [-8, 36]], 3, '#ff6a6a');
+  vess([[34, -44], [52, -6], [64, 26], [60, 56]], 3.4, '#6f7de0'); vess([[-30, -46], [-20, -6], [-12, 40], [-6, 86]], 3.4, '#6f7de0');
+  // glossy highlight + dark rim
+  const hl = g.createRadialGradient(-34, -22, 2, -34, -22, 62);
+  hl.addColorStop(0, 'rgba(255,255,255,.42)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = hl; g.fillRect(-120, -80, 220, 190);
+  const rim = g.createRadialGradient(0, 20, 60, 0, 20, 128);
+  rim.addColorStop(0, 'rgba(0,0,0,0)'); rim.addColorStop(1, 'rgba(30,0,10,.55)'); g.fillStyle = rim; g.fillRect(-120, -80, 220, 200);
+  g.restore();
+
+  // atria (auricles)
+  const ra = new Path2D(); ra.moveTo(-84, -26); ra.bezierCurveTo(-98, -52, -84, -80, -54, -78); ra.bezierCurveTo(-34, -76, -28, -54, -34, -40); ra.bezierCurveTo(-50, -30, -68, -22, -84, -26); ra.closePath();
+  const la = new Path2D(); la.moveTo(42, -52); la.bezierCurveTo(46, -76, 74, -84, 88, -64); la.bezierCurveTo(94, -50, 84, -34, 72, -28); la.bezierCurveTo(62, -38, 52, -46, 42, -52); la.closePath();
+  for (const [P, c0, c1, cx, cy] of [[ra, '#b02a46', '#6a1030', -58, -58], [la, '#b82840', '#6a1030', 66, -58]]) {
+    const ag = g.createRadialGradient(cx - 8, cy - 8, 2, cx, cy, 40); ag.addColorStop(0, c0); ag.addColorStop(1, c1);
+    g.fillStyle = ag; g.fill(P); g.lineWidth = 2.2; g.strokeStyle = 'rgba(50,0,10,.8)'; g.stroke(P);
+  }
+}
+const ecg = []; let lastBeat = -1;
+function ecgValue(ph) {
+  const b = (c, w, a) => a * Math.exp(-Math.pow((ph - c) / w, 2));
+  return b(.12, .035, .18) - b(.24, .010, .22) + b(.27, .012, 1.0) - b(.30, .012, .30) + b(.52, .06, .30);
+}
+FX.heart = {
+  enter() { ecg.length = 0; lastBeat = -1; },
+  draw(t) {
+    const ph = ((t / 1000) * BPM / 60) % 1, beatNo = Math.floor((t / 1000) * BPM / 60);
+    if (beatNo !== lastBeat) { lastBeat = beatNo; try { playHeartbeat(); } catch (e) {} }
+    const pulse = beatPulse(ph);
+    dimScene(20, 0, 4, .16);
+    for (const h of hands) {
+      const s = handSize(h), u = upVec(h), p = palm(h), sc = s * .0078 * (1 + .085 * pulse);
+      const c = { x: p.x + u.x * s * 1.15, y: p.y + u.y * s * 1.15 + Math.sin(t / 650) * s * .03 };
+      const tilt = Math.atan2(u.x, -u.y) * .6;
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; glow(c.x, c.y, s * 1.7, [255, 40, 60], .30 + .22 * pulse); ctx.restore();
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(tilt - .12); ctx.scale(sc, sc); ctx.translate(0, -8);
+      ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 8;
+      drawHeartShape(ctx); ctx.restore();
+    }
+    if (hands.length) {                                   // ECG strip
+      ecg.push(ecgValue(ph)); if (ecg.length > 200) ecg.shift();
+      const x0 = W * .14, x1 = W * .86, y0 = H * .10, A = H * .045;
+      ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+            ctx.globalCompositeOperation = 'lighter'; ctx.shadowColor = 'rgba(80,255,150,.9)'; ctx.shadowBlur = 8; ctx.strokeStyle = 'rgba(110,255,170,.95)'; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ecg.forEach((v, i) => { const x = x0 + (x1 - x0) * i / 200, y = y0 - v * A; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+      ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(W * .03) + 'px -apple-system,sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('\u2665 ' + BPM + ' BPM', x0, y0 - A * 1.75);
+      ctx.restore();
+    }
+  }
+};
+
+/* ---------- DNA double helix ---------- */
+const BASES = [[255, 120, 130], [120, 215, 255], [255, 215, 100], [140, 255, 160]];   // A, T, G, C
+FX.dna = {
+  draw(t) {
+    let A, B, s;
+    if (hands.length >= 2) { A = palm(hands[0]); B = palm(hands[1]); s = (handSize(hands[0]) + handSize(hands[1])) / 2; }
+    else if (hands.length === 1) { const h = hands[0], u = upVec(h), p = palm(h); s = handSize(h); A = { x: p.x + u.x * s * .6, y: p.y + u.y * s * .6 }; B = { x: p.x + u.x * s * 3.6, y: p.y + u.y * s * 3.6 }; }
+    else return;
+    const L = dist(A, B); if (L < 30) return;
+    dimScene(0, 4, 14, .28);
+    const ax = { x: (B.x - A.x) / L, y: (B.y - A.y) / L }, nx = { x: -ax.y, y: ax.x };
+    const n = clamp(Math.round(L / (s * .15)), 12, 40), turns = L / (s * 1.5), radMax = clamp(L * .14, s * .16, s * .6), th0 = t / 750;
+    const P1 = [], P2 = [];
+    for (let i = 0; i <= n; i++) {
+      const u = i / n, th = u * turns * TAU + th0, c = Math.cos(th), z = Math.sin(th), r = radMax * Math.pow(Math.sin(Math.PI * clamp(u, .02, .98)), .45);
+      const bx = A.x + (B.x - A.x) * u, by = A.y + (B.y - A.y) * u;
+      P1.push({ x: bx + nx.x * r * c, y: by + nx.y * r * c, z }); P2.push({ x: bx - nx.x * r * c, y: by - nx.y * r * c, z: -z });
+    }
+    const lw = clamp(s * .04, 3, 10);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    const strand = (P, col, front) => {
+      for (let i = 0; i < n; i++) {
+        const z = (P[i].z + P[i + 1].z) / 2; if ((z >= 0) !== front) continue;
+        const k = z * .5 + .5; ctx.strokeStyle = `rgba(${col},${.35 + .55 * k})`; ctx.lineWidth = lw * (.5 + .9 * k);
+        ctx.shadowColor = `rgba(${col},.8)`; ctx.shadowBlur = front ? 8 : 2;
+        ctx.beginPath(); ctx.moveTo(P[i].x, P[i].y); ctx.lineTo(P[i + 1].x, P[i + 1].y); ctx.stroke();
+      }
+    };
+    strand(P1, '90,190,255', false); strand(P2, '255,130,200', false);
+    ctx.shadowBlur = 0;
+    for (let i = 1; i < n; i++) {                       // base-pair rungs
+      const a = P1[i], b = P2[i], m = { x: (a.x + b.x) / 2, y: (b.y + a.y) / 2 }, pair = i % 2 ? [0, 1] : [2, 3], flip = (i * 7) % 3 === 0;
+      const c1 = BASES[flip ? pair[1] : pair[0]], c2 = BASES[flip ? pair[0] : pair[1]], k = .35 + .5 * Math.abs(a.z);
+      ctx.lineWidth = lw * .75; ctx.strokeStyle = `rgba(${c1},${k})`; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(m.x, m.y); ctx.stroke();
+      ctx.strokeStyle = `rgba(${c2},${k})`; ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    strand(P1, '90,190,255', true); strand(P2, '255,130,200', true);
+    for (let i = 0; i <= n; i++) for (const [P, col] of [[P1, [120, 200, 255]], [P2, [255, 130, 205]]]) {
+      const k = P[i].z * .5 + .5; glow(P[i].x, P[i].y, lw * (.9 + 1.1 * k), col, .25 + .45 * k);
+    }
+    ctx.restore();
+  }
+};
+
+/* ---- 60-harp.js ---- */
+/* ================= audio + Harp ================= */
+let audio = null, master = null, audioDest = null;
+function initAudio() {
+  if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  audio = new AC();
+  const comp = audio.createDynamicsCompressor(); master = audio.createGain(); master.gain.value = .9;
+  master.connect(comp); comp.connect(audio.destination);
+  try { audioDest = audio.createMediaStreamDestination(); comp.connect(audioDest); } catch (e) {}
+  try { const b = audio.createBuffer(1, 1, 22050), src = audio.createBufferSource(); src.buffer = b; src.connect(audio.destination); src.start(0); } catch (e) {}   // iOS unlock
+  if (audio.resume) audio.resume();
+}
+function thump(t, f, v) {
+  const o = audio.createOscillator(); o.type = 'triangle'; o.frequency.setValueAtTime(f * 1.7, t); o.frequency.exponentialRampToValueAtTime(f, t + .06);
+  const g = audio.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + .22);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + .26);
+}
+function playHeartbeat() { if (!audio) return; const t = audio.currentTime; thump(t, 96, .9); thump(t + .27, 80, .6); }
+function playBoom() {
+  if (!audio) return; const t = audio.currentTime;
+  const o = audio.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(38, t + .5);
+  const g = audio.createGain(); g.gain.setValueAtTime(.9, t); g.gain.exponentialRampToValueAtTime(.001, t + .75); o.connect(g); g.connect(master); o.start(t); o.stop(t + .8);
+  const n = audio.sampleRate * .6 | 0, nb = audio.createBuffer(1, n, audio.sampleRate), d = nb.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
+  const ns = audio.createBufferSource(); ns.buffer = nb; const lp = audio.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100;
+  const ng = audio.createGain(); ng.gain.value = .7; ns.connect(lp); lp.connect(ng); ng.connect(master); ns.start(t);
+}
+
+/* Karplus-Strong plucked string, in the Hijaz scale (D Eb F# G A Bb C ...) */
+const HN = 12, HSEMI = [0, 1, 4, 5, 7, 8, 10, 12, 13, 16, 17, 19];
+let bufs = [];
+function ks(freq) {
+  const sr = audio.sampleRate, secs = 2.4, N = Math.max(2, Math.round(sr / freq)), len = Math.floor(secs * sr);
+  const buf = audio.createBuffer(1, len, sr), out = buf.getChannelData(0), ring = new Float32Array(N);
+  let prev = 0; for (let i = 0; i < N; i++) { prev = prev * .5 + (Math.random() * 2 - 1) * .5; ring[i] = prev; }
+  const T = 2.9 - freq / 450, damp = Math.exp(-3 / (T * freq));
+  let p = 0;
+  for (let i = 0; i < len; i++) {
+    const cur = ring[p]; out[i] = cur * .8;
+    ring[p] = (cur + ring[(p + 1) % N]) * .5 * damp; p = (p + 1) % N;
+  }
+  const fade = Math.floor(sr * .08); for (let i = 0; i < fade; i++) out[len - 1 - i] *= i / fade;
+  return buf;
+}
+function buildHarp() {
+  if (!audio || bufs.length) return;
+  bufs = HSEMI.map(k => ks(293.66 * Math.pow(2, k / 12)));
+}
+function pluckSound(i, vol) {
+  if (!audio || !bufs[i]) return;
+  const src = audio.createBufferSource(); src.buffer = bufs[i]; const g = audio.createGain(); g.gain.value = .35 + .65 * vol;
+  src.connect(g); g.connect(master); src.start();
+}
+
+const strs = Array.from({ length: HN }, () => ({ amp: 0, t0: 0, last: 0, dir: 1 }));
+let prevTips = [], rings = [];
+function harpGeom() {
+  const xs = [], yT = [], yB = H * .80;
+  for (let i = 0; i < HN; i++) { const u = i / (HN - 1); xs.push(W * (.12 + .76 * u)); yT.push(H * (.19 + .27 * Math.pow(u, .9))); }
+  return { xs, yT, yB };
+}
+FX.harp = {
+  enter() { buildHarp(); prevTips = []; rings = []; },
+  draw(t) {
+    const { xs, yT, yB } = harpGeom();
+    dimScene(0, 6, 18, .22);
+    // pluck detection: any fingertip crossing a string
+    const tips = []; hands.forEach(h => TIPS.forEach(i => tips.push({ x: h[i].x, y: h[i].y })));
+    const used = new Set();
+    for (const c of tips) {
+      let bi = -1, bd = 1e9; prevTips.forEach((p, k) => { if (used.has(k)) return; const d = dist(p, c); if (d < bd) { bd = d; bi = k; } });
+      if (bi < 0 || bd > W * .22) continue; used.add(bi);
+      const p = prevTips[bi], lo = Math.min(p.x, c.x), hi = Math.max(p.x, c.x);
+      if (hi - lo < 1.5) continue;
+      for (let i = 0; i < HN; i++) {
+        if (xs[i] >= lo && xs[i] < hi && t - strs[i].last > 90) {
+          const k = (xs[i] - p.x) / (c.x - p.x), y = p.y + (c.y - p.y) * k;
+          if (y > yT[i] - 30 && y < yB + 30) {
+            const vol = clamp((hi - lo) / (W * .06), .2, 1);
+            strs[i].amp = W * .022 * (.4 + .6 * vol); strs[i].t0 = t; strs[i].last = t; strs[i].dir = c.x > p.x ? 1 : -1;
+            pluckSound(i, vol); rings.push({ x: xs[i], y: clamp(y, yT[i], yB), t0: t, hue: 190 + i * 14 });
+          }
+        }
+      }
+    }
+    prevTips = tips;
+    // frame: curved neck, base bar, pegs
+    ctx.save(); ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,225,160,.8)'; ctx.lineWidth = W * .008; ctx.beginPath();
+    xs.forEach((x, i) => i ? ctx.lineTo(x, yT[i] - 14) : ctx.moveTo(x, yT[i] - 14)); ctx.stroke();
+    const bg = ctx.createLinearGradient(0, yB + 6, 0, yB + 26); bg.addColorStop(0, 'rgba(255,230,170,.95)'); bg.addColorStop(1, 'rgba(170,120,50,.9)');
+    ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(xs[0] - 22, yB + 8, xs[HN - 1] - xs[0] + 44, 20, 10) : ctx.rect(xs[0] - 22, yB + 8, xs[HN - 1] - xs[0] + 44, 20); ctx.fill();
+    // strings
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < HN; i++) {
+      const s = strs[i], el = (t - s.t0) / 1000, amp = s.amp * Math.exp(-el * 3.2) * Math.cos(el * 46) * s.dir;
+      const hue = 190 + i * 14, x = xs[i], vib = Math.abs(amp) > .5;
+      const path = () => { ctx.beginPath(); ctx.moveTo(x, yT[i]); if (vib) ctx.quadraticCurveTo(x + amp * 2, (yT[i] + yB) / 2, x, yB); else ctx.lineTo(x, yB); };
+      ctx.strokeStyle = `hsla(${hue},100%,60%,${vib ? .35 : .16})`; ctx.lineWidth = W * (vib ? .02 : .012); path(); ctx.stroke();
+      ctx.strokeStyle = `hsla(${hue},100%,${vib ? 88 : 72}%,${vib ? .98 : .7})`; ctx.lineWidth = W * (vib ? .0075 : .0042); path(); ctx.stroke();
+      ctx.fillStyle = `hsla(${hue},100%,75%,.9)`; ctx.beginPath(); ctx.arc(x, yT[i] - 14, W * .0085, 0, TAU); ctx.fill();
+    }
+    // pluck rings
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i], e = (t - r.t0) / 600; if (e > 1) { rings.splice(i, 1); continue; }
+      ctx.strokeStyle = `hsla(${r.hue},100%,75%,${1 - e})`; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(r.x, r.y, W * .01 + e * W * .06, 0, TAU); ctx.stroke();
+      glow(r.x, r.y, W * .05 * (1 - e * .5), [255, 255, 255], (1 - e) * .6);
+    }
+    for (const c of tips) glow(c.x, c.y, W * .03, [255, 255, 255], .75);
+    ctx.restore();
+  }
+};
+
+/* ---- 70-seg.js ---- */
+/* ================= body effects: Cloak, Clones, Snap (use the person mask) ================= */
+const BG = { c: document.createElement('canvas'), ready: false, t0: 0 };
+function bgReset() { BG.ready = false; BG.t0 = performance.now(); }
+function bgCapture() {
+  if (BG.c.width !== W || BG.c.height !== H) { BG.c.width = W; BG.c.height = H; }
+  const g = BG.c.getContext('2d'); g.globalCompositeOperation = 'source-over';
+  testNoPerson = true; drawVideoTo(g, W, H); testNoPerson = false;
+  BG.ready = true;
+}
+function bgStage(t) {                       // false while counting down; true once the empty background is saved
+  if (BG.ready) return true;
+  const left = 3.4 - (t - BG.t0) / 1000;
+  if (left <= 0) { bgCapture(); return true; }
+  ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.38)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+  ctx.font = '800 ' + Math.round(W * .36) + 'px -apple-system,sans-serif'; ctx.fillText(Math.ceil(left), W / 2, H * .53);
+  ctx.font = '700 ' + Math.round(W * .05) + 'px -apple-system,sans-serif'; ctx.fillText('Step out of the frame', W / 2, H * .32);
+  ctx.font = '500 ' + Math.round(W * .036) + 'px -apple-system,sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillText('keep the phone still', W / 2, H * .37);
+  ctx.restore(); return false;
+}
+function hintText(txt) {
+  ctx.save(); ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.textAlign = 'center'; ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 8;
+  ctx.font = '700 ' + Math.round(W * .042) + 'px -apple-system,sans-serif'; ctx.fillText(txt, W / 2, H * .13); ctx.restore();
+}
+
+/* ---------- Cloak: you vanish, the saved background shows through your outline ---------- */
+const cloak = { vanish: 0, target: 0 };
+FX.cloak = {
+  own: true,
+  enter() { bgReset(); cloak.vanish = 0; cloak.target = 0; },
+  tap() { if (BG.ready) cloak.target = cloak.target ? 0 : 1; },
+  draw(t) {
+    drawBase();
+    if (!bgStage(t)) return;
+    if (TEST && t > 5200) cloak.target = 1;
+    cloak.vanish += (cloak.target - cloak.vanish) * .12;
+    if (cloak.vanish > .01) {
+      const c = scratchCanvas(0), g = c.getContext('2d');
+      g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H);
+      drawMask(g, W, H);
+      g.globalCompositeOperation = 'source-in'; g.drawImage(BG.c, 0, 0, W, H); g.globalCompositeOperation = 'source-over';
+      ctx.save(); ctx.shadowColor = 'rgba(120,200,255,.9)'; ctx.shadowBlur = 16; ctx.globalAlpha = cloak.vanish; ctx.drawImage(c, 0, 0); ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+    if (!cloak.target) hintText('Tap the screen to vanish'); else if (cloak.vanish > .9) hintText('Tap to come back');
+  }
+};
+
+/* ---------- Clones: delayed copies of you standing beside you ---------- */
+const RING = 30; const ringC = []; let ri = 0, cw = 0, ch = 0;
+function ensureRing() {
+  cw = Math.round(W / 2); ch = Math.round(H / 2);
+  if (ringC.length !== RING || ringC[0].width !== cw) { ringC.length = 0; for (let i = 0; i < RING; i++) { const c = document.createElement('canvas'); c.width = cw; c.height = ch; ringC.push(c); } ri = 0; }
+}
+const CLONES = [[26, -.60, .64, [255, 190, 90]], [26, .60, .64, [90, 255, 190]], [14, -.34, .82, [80, 200, 255]], [14, .34, .82, [255, 100, 210]]];
+FX.clones = {
+  own: true,
+  enter() { ensureRing(); ri = 0; },
+  draw(t) {
+    drawBase(); ensureRing();
+    personTo(ringC[ri % RING], cw, ch); ri++;
+    if (ri < 28) { hintText('Hold on…'); return; }
+    const tc = scratchCanvas(1), tg = tc.getContext('2d');
+    for (const [delay, dx, sc, col] of CLONES) {
+      const src = ringC[(ri - 1 - delay + RING * 4) % RING];
+      tg.globalCompositeOperation = 'source-over'; tg.clearRect(0, 0, W, H); tg.drawImage(src, 0, 0, W, H);
+      tg.globalCompositeOperation = 'source-atop'; tg.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},.30)`; tg.fillRect(0, 0, W, H);
+      ctx.save(); ctx.translate(W / 2 + dx * W, H); ctx.scale(sc, sc); ctx.translate(-W / 2, -H);
+      ctx.shadowColor = `rgba(${col[0]},${col[1]},${col[2]},.9)`; ctx.shadowBlur = 18; ctx.globalAlpha = .88; ctx.drawImage(tc, 0, 0); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    const pc = scratchCanvas(2); personTo(pc, W, H); ctx.drawImage(pc, 0, 0);       // the real you, on top, full sharpness
+  }
+};
+
+/* ---------- Snap: turns you to dust ---------- */
+const SN = { state: 'capture', gw: 96, gh: 0, N: 0, t0: 0, flash: 0 };
+let pinchOn = false, pinchT = 0;
+function startSnap(t) {
+  const gw = SN.gw, gh = SN.gh = Math.round(gw * H / W);
+  const c = SN.pc || (SN.pc = document.createElement('canvas')); c.width = gw; c.height = gh;
+  personTo(c, gw, gh);
+  const d = c.getContext('2d').getImageData(0, 0, gw, gh).data, idx = [];
+  for (let i = 0; i < gw * gh; i++) if (d[i * 4 + 3] > 110) idx.push(i);
+  const N = SN.N = idx.length;
+  SN.x0 = new Float32Array(N); SN.y0 = new Float32Array(N); SN.delay = new Float32Array(N); SN.vx = new Float32Array(N); SN.vy = new Float32Array(N); SN.col = new Uint8Array(N * 3);
+  for (let k = 0; k < N; k++) {
+    const i = idx[k], x = i % gw, y = (i / gw) | 0;
+    SN.x0[k] = x; SN.y0[k] = y; SN.col[k * 3] = d[i * 4]; SN.col[k * 3 + 1] = d[i * 4 + 1]; SN.col[k * 3 + 2] = d[i * 4 + 2];
+    SN.delay[k] = (x / gw) * .6 + Math.random() * .4; SN.vx[k] = rnd(8, 30); SN.vy[k] = -rnd(2, 24);
+  }
+  if (!SN.rem) { SN.rem = document.createElement('canvas'); SN.dust = document.createElement('canvas'); }
+  SN.rem.width = SN.dust.width = gw; SN.rem.height = SN.dust.height = gh;
+  SN.remImg = SN.rem.getContext('2d').createImageData(gw, gh); SN.dustImg = SN.dust.getContext('2d').createImageData(gw, gh);
+  SN.t0 = t; SN.state = "dust"; SN.flash = 1;
+}
+FX.snap = {
+  own: true,
+  enter() { bgReset(); SN.state = 'capture'; pinchOn = false; },
+  tap() { if (SN.state === 'ready') startSnap(performance.now()); else if (SN.state === 'dust' || SN.state === 'gone') SN.state = 'ready'; },
+  draw(t) {
+    if (SN.state === 'capture') { drawBase(); if (bgStage(t)) SN.state = 'ready'; return; }
+    if (SN.state === 'ready') {
+      drawBase();
+      if (TEST && t > 5000) { startSnap(t); return; }
+      let d = null; for (const h of hands) { const v = dist(h[4], h[12]) / handSize(h); d = d === null ? v : Math.min(d, v); }
+      if (d !== null) {
+        if (d < .24) { if (!pinchOn) { pinchOn = true; pinchT = t; } }
+        else { if (pinchOn && t - pinchT > 60 && t - pinchT < 1000 && d > .5) { pinchOn = false; startSnap(t); return; } if (d > .5) pinchOn = false; }
+      }
+      hintText('Snap your fingers or tap'); return;
+    }
+    // dust phase
+    const el = (t - SN.t0) / 1000, DUR = 2.3, LIFE = 1.8, gw = SN.gw, gh = SN.gh, N = SN.N;
+    if (BG.c.width) ctx.drawImage(BG.c, 0, 0, W, H); else drawBase();
+    if (el < DUR + LIFE + .1) {
+      const rd = SN.remImg.data, dd = SN.dustImg.data; rd.fill(0); dd.fill(0);
+      for (let k = 0; k < N; k++) {
+        const dl = SN.delay[k] * DUR;
+        if (el < dl) { rd[((SN.y0[k] | 0) * gw + (SN.x0[k] | 0)) * 4 + 3] = 255; continue; }
+        const a = el - dl; if (a > LIFE) continue;
+        const x = (SN.x0[k] + SN.vx[k] * a + Math.sin(a * 5 + k) * 1.2) | 0, y = (SN.y0[k] + SN.vy[k] * a + Math.cos(a * 4 + k) * 1.2) | 0;
+        if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
+        const p = (y * gw + x) * 4, f = 1 - a / LIFE;
+        dd[p] = SN.col[k * 3]; dd[p + 1] = SN.col[k * 3 + 1]; dd[p + 2] = SN.col[k * 3 + 2]; dd[p + 3] = 255 * Math.pow(f, .7);
+      }
+      SN.rem.getContext('2d').putImageData(SN.remImg, 0, 0); SN.dust.getContext('2d').putImageData(SN.dustImg, 0, 0);
+      const c = scratchCanvas(0), g = c.getContext('2d');
+      g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H); g.imageSmoothingEnabled = true; g.drawImage(SN.rem, 0, 0, W, H);
+      g.globalCompositeOperation = 'source-in'; drawVideoTo(g, W, H); g.globalCompositeOperation = 'source-over';
+      ctx.drawImage(c, 0, 0);
+      ctx.save(); ctx.imageSmoothingEnabled = true; ctx.globalAlpha = .95; ctx.drawImage(SN.dust, 0, 0, W, H); ctx.restore();
+    } else { SN.state = 'gone'; }
+    if (SN.flash > 0) { ctx.fillStyle = `rgba(255,255,255,${SN.flash * .35})`; ctx.fillRect(0, 0, W, H); SN.flash -= .08; }
+    if (SN.state === 'gone') hintText('Tap to bring yourself back');
+  }
+};
+
+/* ---- 80-world.js ---- */
+/* ================= WORLD: pick a world from a menu around your hand, the whole camera view changes ================= */
+const rgbaS = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+function tint(op, col, a) { ctx.globalCompositeOperation = op; ctx.fillStyle = col; ctx.globalAlpha = a; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; }
+function vignette(a, col = '0,0,0') {
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .3, W / 2, H / 2, Math.hypot(W, H) * .6);
+  g.addColorStop(0, `rgba(${col},0)`); g.addColorStop(1, `rgba(${col},${a})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function lightOn() { ctx.globalCompositeOperation = 'lighter'; }
+function lightOff() { ctx.globalCompositeOperation = 'source-over'; }
+function jagLine(x0, y0, x1, y1, n, amp) {
+  ctx.beginPath(); ctx.moveTo(x0, y0);
+  for (let i = 1; i < n; i++) { const u = i / n; ctx.lineTo(x0 + (x1 - x0) * u + rnd(-amp, amp), y0 + (y1 - y0) * u + rnd(-amp * .3, amp * .3)); }
+  ctx.lineTo(x1, y1); ctx.stroke();
+}
+
+/* ----- fingertip particles shared by every world ----- */
+const WP = [];
+function tipsNow() { const a = []; hands.forEach(h => TIPS.forEach(i => a.push(h[i]))); return a; }
+function emitTips(world, dt) {
+  const T = world.tip; if (!T) return;
+  for (const p of tipsNow()) {
+    if (Math.random() < T.n * dt && WP.length < 260) WP.push({ x: p.x + rnd(-4, 4), y: p.y + rnd(-4, 4), vx: rnd(-.8, .8) + (T.vx || 0), vy: rnd(-1.4, .2) + (T.vy || 0), life: 0, max: rnd(35, 75), r: rnd(.5, 1) * T.sz, col: T.col, g: T.g });
+  }
+}
+function drawTipParticles(dt) {
+  lightOn();
+  for (let i = WP.length - 1; i >= 0; i--) {
+    const p = WP[i]; p.life += dt; if (p.life > p.max) { WP.splice(i, 1); continue; }
+    p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    const u = p.life / p.max; glow(p.x, p.y, p.r * (1 - u * .6), p.col, (1 - u) * .85);
+  }
+  lightOff();
+}
+
+/* ----- frost texture (ice world) ----- */
+let frostC = null, frostKey = '';
+function buildFrost() {
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  const gr = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .22, W / 2, H / 2, Math.hypot(W, H) * .55);
+  gr.addColorStop(0, 'rgba(215,238,255,0)'); gr.addColorStop(.6, 'rgba(215,238,255,.26)'); gr.addColorStop(1, 'rgba(240,250,255,.85)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H); g.lineCap = 'round'; g.strokeStyle = 'rgba(255,255,255,.75)';
+  function branch(x, y, a, len, w, d) {
+    if (d > 4 || len < 5) return;
+    const x2 = x + Math.cos(a) * len, y2 = y + Math.sin(a) * len; g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(x2, y2); g.stroke();
+    branch(x2, y2, a + rnd(-.25, .25), len * .8, w * .8, d + 1);
+    const mx = x + Math.cos(a) * len * .5, my = y + Math.sin(a) * len * .5, sd = Math.random() < .5 ? -1 : 1;
+    branch(mx, my, a + sd * rnd(.55, 1.0), len * .5, w * .6, d + 1);
+  }
+  for (let i = 0; i < 90; i++) {
+    const e = (Math.random() * 4) | 0, u = Math.random(); let x, y, a;
+    if (e === 0) { x = u * W; y = 0; a = Math.PI / 2; } else if (e === 1) { x = u * W; y = H; a = -Math.PI / 2; } else if (e === 2) { x = 0; y = u * H; a = 0; } else { x = W; y = u * H; a = Math.PI; }
+    branch(x, y, a + rnd(-.7, .7), rnd(W * .05, W * .17), 2.4, 0);
+  }
+  for (let i = 0; i < 700; i++) {
+    const e = Math.random(), x = Math.random() * W, y = Math.random() * H, dx = Math.min(x, W - x) / W, dy = Math.min(y, H - y) / H, d = Math.min(dx, dy * .6);
+    if (Math.random() > .35 - d) continue; g.fillStyle = `rgba(255,255,255,${.2 + e * .6})`; g.fillRect(x, y, 1 + e * 2, 1 + e * 2);
+  }
+  frostC = c; frostKey = W + 'x' + H;
+}
+
+/* ----- sprites ----- */
+let moonS = null;
+function moonSprite() {
+  if (moonS) return moonS; const c = document.createElement('canvas'); c.width = c.height = 160; const g = c.getContext('2d');
+  g.fillStyle = '#fff6d8'; g.shadowColor = '#fff2b8'; g.shadowBlur = 18; g.beginPath(); g.arc(80, 80, 48, 0, TAU); g.fill();
+  g.shadowBlur = 0; g.globalCompositeOperation = 'destination-out'; g.beginPath(); g.arc(104, 66, 44, 0, TAU); g.fill();
+  return (moonS = c);
+}
+let scanP = null;
+function scanPattern() {
+  if (scanP) return scanP; const c = document.createElement('canvas'); c.width = 4; c.height = 4; const g = c.getContext('2d');
+  g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, 0, 4, 1.4); return (scanP = ctx.createPattern(c, 'repeat'));
+}
+
+/* ----- icons for the hand menu ----- */
+function ln(g, ...p) { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); }
+const ICONS = {
+  ice(g, r) { for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3; ln(g, Math.cos(a) * r, Math.sin(a) * r, -Math.cos(a) * r, -Math.sin(a) * r); } for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, x = Math.cos(a) * r * .62, y = Math.sin(a) * r * .62; ln(g, x + Math.cos(a + 2.4) * r * .28, y + Math.sin(a + 2.4) * r * .28, x, y, x + Math.cos(a - 2.4) * r * .28, y + Math.sin(a - 2.4) * r * .28); } },
+  rain(g, r) { g.beginPath(); g.arc(-r * .3, -r * .15, r * .38, Math.PI * .5, Math.PI * 1.5); g.arc(r * .05, -r * .4, r * .42, Math.PI, Math.PI * 1.95); g.arc(r * .42, -r * .12, r * .3, -Math.PI * .5, Math.PI * .5); g.closePath(); g.stroke(); ln(g, -r * .4, r * .35, -r * .5, r * .75); ln(g, 0, r * .35, -r * .1, r * .75); ln(g, r * .4, r * .35, r * .3, r * .75); },
+  snow(g, r) { for (const [x, y, k] of [[0, 0, .2], [-.55, -.45, .12], [.5, -.5, .14], [.55, .4, .12], [-.45, .5, .15], [0, .8, .1], [0, -.85, .1]]) { g.beginPath(); g.arc(x * r, y * r, k * r, 0, TAU); g.fill(); } },
+  forest(g, r) { for (const k of [-.1, .3, .7]) { g.beginPath(); g.moveTo(0, -r * (1 - k * .9)); g.lineTo(r * (.62 - k * .25), -r * (k * .9 - .45) * .6 + r * .1 * k + r * .1); g.lineTo(-r * (.62 - k * .25), -r * (k * .9 - .45) * .6 + r * .1 * k + r * .1); g.closePath(); g.stroke(); } ln(g, 0, r * .7, 0, r * 1.0); },
+  car(g, r) { g.beginPath(); g.moveTo(-r, r * .25); g.lineTo(-r * .9, -r * .05); g.lineTo(-r * .4, -r * .1); g.lineTo(-r * .2, -r * .55); g.lineTo(r * .3, -r * .55); g.lineTo(r * .6, -r * .1); g.lineTo(r * .95, -r * .02); g.lineTo(r, r * .25); g.closePath(); g.stroke(); for (const x of [-.5, .5]) { g.beginPath(); g.arc(x * r, r * .3, r * .22, 0, TAU); g.stroke(); } },
+  night(g, r) { g.beginPath(); g.arc(0, 0, r * .85, Math.PI * .2, Math.PI * 1.75); g.arc(r * .35, -r * .15, r * .68, Math.PI * 1.55, Math.PI * .35, true); g.closePath(); g.stroke(); g.beginPath(); g.arc(r * .55, -r * .65, r * .09, 0, TAU); g.fill(); },
+  neon(g, r) { ln(g, r * .2, -r, -r * .5, r * .15, 0, r * .15, -r * .25, r); ln(g, -r * .25, r, r * .5, -r * .2, 0, -r * .2, r * .2, -r); },
+  ocean(g, r) { for (const y of [-.45, 0, .45]) { g.beginPath(); g.moveTo(-r, y * r); for (let i = 0; i < 4; i++) g.quadraticCurveTo(-r + r * (i * .5 + .25), y * r - r * .22 * (i % 2 ? -1 : 1), -r + r * (i * .5 + .5), y * r); g.stroke(); } },
+  sunset(g, r) { g.beginPath(); g.arc(0, r * .25, r * .55, Math.PI, TAU); g.stroke(); ln(g, -r, r * .25, r, r * .25); ln(g, -r * .65, r * .65, r * .65, r * .65); for (let i = 0; i < 5; i++) { const a = Math.PI + (i + .5) * Math.PI / 5; ln(g, Math.cos(a) * r * .72, r * .25 + Math.sin(a) * r * .72, Math.cos(a) * r * .98, r * .25 + Math.sin(a) * r * .98); } },
+  space(g, r) { g.beginPath(); g.arc(0, 0, r * .45, 0, TAU); g.stroke(); g.save(); g.rotate(-.4); g.beginPath(); g.ellipse(0, 0, r * .95, r * .26, 0, 0, TAU); g.stroke(); g.restore(); },
+  off(g, r) { ln(g, -r * .6, -r * .6, r * .6, r * .6); ln(g, r * .6, -r * .6, -r * .6, r * .6); }
+};
+
+/* ----- the worlds ----- */
+const WORLDS = [];
+function addWorld(id, ar, en, o) { o.id = id; o.ar = ar; o.en = en; WORLDS.push(o); return o; }
+
+addWorld('ice', 'جليد', 'Ice', {
+  tip: { col: [170, 225, 255], n: .35, sz: 16, g: .03 },
+  init() { this.f = Array.from({ length: 90 }, () => ({ x: Math.random(), y: Math.random(), v: rnd(.0006, .0016), r: rnd(.8, 2.4), ph: rnd(0, 6) })); },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(140,195,255)', .62 * k); tint('screen', 'rgb(30,80,150)', .2 * k);
+    if (!frostC || frostKey !== W + 'x' + H) buildFrost();
+    const sc = 1 + .08 * (1 - k); ctx.globalAlpha = Math.min(1, k * 1.1); ctx.drawImage(frostC, -W * (sc - 1) / 2, -H * (sc - 1) / 2, W * sc, H * sc); ctx.globalAlpha = 1;
+    lightOn();
+    for (const f of this.f) { f.y += f.v * dt; f.x += Math.sin(t / 900 + f.ph) * .0002 * dt; if (f.y > 1) { f.y = 0; f.x = Math.random(); } const tw = .5 + .5 * Math.sin(t / 220 + f.ph * 3); glow(f.x * W, f.y * H, f.r * 5, [210, 238, 255], (.35 + .5 * tw) * k); }
+    hands.forEach(h => glow(h[9].x, h[9].y, handSize(h) * 1.3, [120, 200, 255], .22 * k));
+    lightOff();
+  }
+});
+
+addWorld('rain', 'مطر', 'Rain', {
+  tip: { col: [190, 215, 255], n: .3, sz: 12, g: .22, vy: .5 },
+  init() {
+    this.r = Array.from({ length: 150 }, () => ({ x: Math.random() * 1.3 - .15, y: Math.random(), z: rnd(.4, 1) }));
+    this.d = Array.from({ length: 16 }, () => ({ x: Math.random(), y: Math.random(), r: rnd(.008, .02), v: 0 }));
+    this.fl = 0; this.nextL = 2500; this.bx = .5;
+  },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(115,130,160)', .68 * k); vignette(.5 * k, '5,10,25');
+    ctx.lineCap = 'round';
+    for (const r of this.r) {
+      r.y += (.028 + .03 * r.z) * dt; r.x -= .004 * dt * r.z; if (r.y > 1.05) { r.y = -.05; r.x = Math.random() * 1.3 - .15; }
+      const x = r.x * W, y = r.y * H, L = 14 + 26 * r.z; ctx.strokeStyle = `rgba(215,228,255,${(.18 + .3 * r.z) * k})`; ctx.lineWidth = .8 + r.z * 1.3;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + L * .12, y - L); ctx.stroke();
+    }
+    for (const d of this.d) {
+      if (d.v < .05 && Math.random() < .004 * dt) d.v = rnd(1.5, 4); d.y += d.v * dt / H; d.v *= .985; if (d.y > 1.05) { d.y = -.02; d.x = Math.random(); d.v = 0; }
+      const x = d.x * W, y = d.y * H, r = d.r * W; ctx.fillStyle = `rgba(255,255,255,${.06 * k})`; ctx.beginPath(); ctx.ellipse(x, y, r, r * 1.25, 0, 0, TAU); ctx.fill();
+      ctx.strokeStyle = `rgba(255,255,255,${.38 * k})`; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(x, y, r, r * 1.25, 0, Math.PI * 1.05, Math.PI * 1.6); ctx.stroke();
+      ctx.strokeStyle = `rgba(0,10,30,${.35 * k})`; ctx.beginPath(); ctx.ellipse(x, y, r, r * 1.25, 0, Math.PI * .1, Math.PI * .7); ctx.stroke();
+      ctx.fillStyle = `rgba(255,255,255,${.75 * k})`; ctx.beginPath(); ctx.arc(x - r * .35, y - r * .5, r * .22, 0, TAU); ctx.fill();
+    }
+    this.nextL -= 16.7 * dt; if (this.nextL < 0) { this.fl = 1; this.nextL = rnd(3500, 8000); this.bx = rnd(.2, .8); }
+    if (this.fl > .02) {
+      ctx.fillStyle = `rgba(225,235,255,${this.fl * .45 * k})`; ctx.fillRect(0, 0, W, H);
+      if (this.fl > .5) { ctx.strokeStyle = `rgba(255,255,255,${this.fl})`; ctx.lineWidth = 3; ctx.shadowColor = '#bcd'; ctx.shadowBlur = 18; jagLine(this.bx * W, 0, this.bx * W + rnd(-40, 40), H * .55, 12, 26); ctx.shadowBlur = 0; }
+      this.fl *= Math.pow(.9, dt);
+    }
+  }
+});
+
+addWorld('snow', 'ثلج', 'Snow', {
+  tip: { col: [235, 245, 255], n: .3, sz: 12, g: .02 },
+  init() { this.f = Array.from({ length: 220 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random(), ph: rnd(0, 6) })); },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(205,222,245)', .45 * k); tint('screen', 'rgb(40,60,90)', .15 * k);
+    const hg = ctx.createLinearGradient(0, H * .86, 0, H); hg.addColorStop(0, 'rgba(255,255,255,0)'); hg.addColorStop(1, `rgba(245,250,255,${.85 * k})`); ctx.fillStyle = hg; ctx.fillRect(0, H * .86, W, H * .14);
+    ctx.fillStyle = `rgba(255,255,255,${.9 * k})`; ctx.beginPath(); ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 20) ctx.lineTo(x, H * .965 - Math.sin(x / W * 5 + 1) * H * .012 - Math.sin(x / W * 11) * H * .006); ctx.lineTo(W, H); ctx.fill();
+    for (const f of this.f) {
+      f.y += (.0007 + .0021 * f.z) * dt; f.x += Math.sin(t / 1200 + f.ph) * .0004 * dt * (.3 + f.z); if (f.y > 1.02) { f.y = -.02; f.x = Math.random(); }
+      const r = 1 + 3.4 * f.z; ctx.fillStyle = `rgba(255,255,255,${(.45 + .5 * f.z) * k})`; ctx.beginPath(); ctx.arc(f.x * W, f.y * H, r, 0, TAU); ctx.fill();
+    }
+  }
+});
+
+function pine(x, y, h, w, sway, tone) {
+  ctx.save(); ctx.translate(x, y); ctx.transform(1, 0, sway, 1, 0, 0);
+  ctx.fillStyle = `rgb(${50 * tone | 0},${35 * tone | 0},${25 * tone | 0})`; ctx.fillRect(-w * .06, -h * .12, w * .12, h * .12);
+  for (let i = 0; i < 6; i++) {
+    const u = i / 6, yb = -h * (.1 + u * .72), tw = w * (1 - u * .8) * .5, th = h * .3;
+    const g = ctx.createLinearGradient(-tw, yb, tw, yb); g.addColorStop(0, `rgb(${14 * tone | 0},${50 * tone | 0},${26 * tone | 0})`); g.addColorStop(.55, `rgb(${30 * tone | 0},${100 * tone | 0},${48 * tone | 0})`); g.addColorStop(1, `rgb(${12 * tone | 0},${42 * tone | 0},${22 * tone | 0})`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(0, yb - th); ctx.lineTo(tw, yb); ctx.lineTo(-tw, yb); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+addWorld('forest', 'غابة', 'Forest', {
+  tip: { col: [190, 255, 120], n: .35, sz: 14, g: -.005 },
+  init() {
+    this.ff = Array.from({ length: 36 }, () => ({ x: Math.random(), y: Math.random() * .7 + .25, ph: rnd(0, 9), sp: rnd(.2, .6) }));
+    this.lv = Array.from({ length: 16 }, () => ({ x: Math.random(), y: Math.random(), ph: rnd(0, 9), c: Math.random() < .5 ? '#c98a2e' : '#8aa836' }));
+    this.tr = [[.05, 1.02, .6, .34, 1], [.2, 1.0, .46, .26, .8], [.93, 1.02, .66, .36, 1], [.8, 1.0, .48, .28, .8], [-.05, .9, .42, .22, .55], [1.05, .9, .4, .22, .55], [.34, .86, .26, .16, .5], [.66, .86, .26, .16, .5]];
+  },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(190,235,165)', .5 * k); tint('screen', 'rgb(20,60,20)', .12 * k);
+    lightOn(); for (let i = 0; i < 5; i++) { const x = W * (.1 + i * .2) + Math.sin(t / 3000 + i) * 20, a = (.05 + .04 * Math.sin(t / 1800 + i * 2)) * k; const g = ctx.createLinearGradient(x, 0, x + W * .25, H * .8); g.addColorStop(0, `rgba(255,245,170,${a * 1.6})`); g.addColorStop(1, 'rgba(255,245,170,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - 14, 0); ctx.lineTo(x + 40, 0); ctx.lineTo(x + W * .3, H * .8); ctx.lineTo(x + W * .12, H * .8); ctx.fill(); } lightOff();
+    ctx.globalAlpha = k; this.tr.slice().sort((a, b) => a[4] - b[4]).forEach(([x, y, h, w, tone], i) => pine(x * W, y * H, h * H * (.6 + .4 * k), w * W, Math.sin(t / 1400 + i) * .012, tone)); ctx.globalAlpha = 1;
+    const fg = ctx.createLinearGradient(0, H * .72, 0, H); fg.addColorStop(0, 'rgba(210,235,215,0)'); fg.addColorStop(1, `rgba(190,215,195,${.5 * k})`); ctx.fillStyle = fg; ctx.fillRect(0, H * .72, W, H * .28);
+    lightOn(); for (const f of this.ff) { const x = (f.x + Math.sin(t / 2000 * f.sp + f.ph) * .05) * W, y = (f.y + Math.cos(t / 2300 * f.sp + f.ph) * .04) * H; glow(x, y, 14, [200, 255, 110], (.35 + .65 * Math.max(0, Math.sin(t / 500 + f.ph))) * k); } lightOff();
+    for (const l of this.lv) { l.y += .0012 * dt; l.x += Math.sin(t / 700 + l.ph) * .0007 * dt; if (l.y > 1.03) { l.y = -.03; l.x = Math.random(); } ctx.save(); ctx.translate(l.x * W, l.y * H); ctx.rotate(t / 400 + l.ph); ctx.fillStyle = l.c; ctx.globalAlpha = .85 * k; ctx.beginPath(); ctx.ellipse(0, 0, 6, 3, 0, 0, TAU); ctx.fill(); ctx.restore(); }
+    ctx.globalAlpha = 1;
+  }
+});
+
+let carS = { x: .5, vx: 0, dir: 1, rot: 0, sm: [] };
+function drawCar(g, cx, cy, sc, dir, rot, t) {
+  g.save(); g.translate(cx, cy); g.scale(dir * sc, sc);
+  g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.ellipse(0, 3, 58, 7, 0, 0, TAU); g.fill();
+  lightOn(); glow(0, 0, 70, [0, 220, 255], .55); lightOff();
+  const bg = g.createLinearGradient(0, -36, 0, -4); bg.addColorStop(0, '#ff5a5a'); bg.addColorStop(.55, '#d4162d'); bg.addColorStop(1, '#6e0b1a');
+  g.fillStyle = bg; g.beginPath(); g.moveTo(-52, -6); g.lineTo(-49, -17); g.lineTo(-28, -21); g.lineTo(-17, -35); g.lineTo(14, -35); g.lineTo(31, -21); g.lineTo(48, -17); g.lineTo(53, -6); g.closePath(); g.fill();
+  g.fillStyle = 'rgba(15,25,45,.88)'; g.beginPath(); g.moveTo(-14, -32); g.lineTo(-21, -22); g.lineTo(25, -22); g.lineTo(12, -32); g.closePath(); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 1; g.beginPath(); g.moveTo(-14, -32); g.lineTo(-3, -22); g.stroke();
+  g.fillStyle = 'rgba(255,255,255,.2)'; g.fillRect(-46, -17, 96, 2);
+  for (const x of [-31, 31]) {
+    g.fillStyle = '#111'; g.beginPath(); g.arc(x, -9, 10, 0, TAU); g.fill(); g.fillStyle = '#b8bcc4'; g.beginPath(); g.arc(x, -9, 6.2, 0, TAU); g.fill();
+    g.strokeStyle = '#555'; g.lineWidth = 1.4; for (let i = 0; i < 5; i++) { const a = rot + i * TAU / 5; ln(g, x, -9, x + Math.cos(a) * 6, -9 + Math.sin(a) * 6); }
+  }
+  lightOn(); const hb = g.createLinearGradient(52, -12, 200, -12); hb.addColorStop(0, 'rgba(255,250,200,.55)'); hb.addColorStop(1, 'rgba(255,250,200,0)'); g.fillStyle = hb; g.beginPath(); g.moveTo(52, -14); g.lineTo(200, -40); g.lineTo(200, 14); g.lineTo(52, -9); g.fill();
+  glow(52, -12, 20, [255, 250, 210], .9); glow(-52, -11, 14, [255, 40, 40], .8); lightOff();
+  g.restore();
+}
+addWorld('car', 'سيارة', 'Car', {
+  tip: { col: [255, 190, 90], n: .1, sz: 10, g: .03 },
+  init() {},
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(215,225,245)', .3 * k);
+    const idx = hands.length ? hands[0][8] : null, base = idx ? clamp(idx.y + W * .05, H * .55, H * .86) : H * .8;
+    const rh = H - base, rg = ctx.createLinearGradient(0, base - 6, 0, H); rg.addColorStop(0, `rgba(25,25,32,${.0})`); rg.addColorStop(.1, `rgba(25,25,32,${.55 * k})`); rg.addColorStop(1, `rgba(15,15,20,${.8 * k})`); ctx.fillStyle = rg; ctx.fillRect(0, base - 6, W, rh + 6);
+    ctx.fillStyle = `rgba(255,255,255,${.5 * k})`; const off = (carS.x * 3 * W) % 80; for (let x = -80 + off; x < W; x += 80) ctx.fillRect(x, base + rh * .45, 40, 3);
+    const tx = idx ? idx.x / W : .5 + .32 * Math.sin(t / 2600), want = (tx - carS.x) * 4.2; carS.vx += (want - carS.vx) * .08 * dt; carS.x += carS.vx * dt * .0042;
+    if (Math.abs(carS.vx) > .25) carS.dir = carS.vx > 0 ? 1 : -1; carS.rot += carS.vx * dt * .5;
+    if (Math.abs(carS.vx) > .6 && Math.random() < .5) carS.sm.push({ x: carS.x * W - carS.dir * W * .17, y: base - 8, r: 4, life: 0, vx: -carS.dir * .6, vy: rnd(-.8, -.2) });
+    for (let i = carS.sm.length - 1; i >= 0; i--) { const s = carS.sm[i]; s.life += dt; s.x += s.vx * dt; s.y += s.vy * dt; s.r += .5 * dt; if (s.life > 40) { carS.sm.splice(i, 1); continue; } ctx.fillStyle = `rgba(190,190,200,${(1 - s.life / 40) * .35 * k})`; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill(); }
+    ctx.globalAlpha = k; drawCar(ctx, carS.x * W, base, W / 200, carS.dir, carS.rot, t); ctx.globalAlpha = 1;
+  }
+});
+
+addWorld('night', 'ليل', 'Night', {
+  tip: { col: [255, 245, 200], n: .35, sz: 12, g: .01 },
+  init() { this.s = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random() * .75, r: rnd(.6, 2), ph: rnd(0, 9) })); this.sh = { life: 99 }; this.nx = 1200; },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(70,85,150)', .78 * k); tint('screen', 'rgb(5,10,45)', .25 * k); vignette(.45 * k, '0,0,15');
+    lightOn(); for (const s of this.s) glow(s.x * W, s.y * H, s.r * 4, [255, 255, 255], (.25 + .6 * Math.abs(Math.sin(t / 700 + s.ph))) * k);
+    glow(W * .8, H * .15, W * .28, [200, 215, 255], .25 * k); lightOff();
+    const mc = moonSprite(), mr = W * .17; ctx.globalAlpha = k; ctx.drawImage(mc, W * .8 - mr / 2, H * .15 - mr / 2, mr, mr); ctx.globalAlpha = 1;
+    this.nx -= 16.7 * dt; if (this.nx < 0) { this.nx = rnd(2500, 6000); this.sh = { x: rnd(.2, .9) * W, y: rnd(0, .3) * H, life: 0 }; }
+    const s = this.sh; if (s.life < 28) { s.life += dt; const u = s.life / 28; lightOn(); ctx.strokeStyle = `rgba(255,255,255,${(1 - u) * k})`; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(s.x - u * 200, s.y + u * 100); ctx.lineTo(s.x - u * 200 + 60, s.y + u * 100 - 30); ctx.stroke(); lightOff(); }
+  }
+});
+
+addWorld('neon', 'نيون', 'Neon', {
+  tip: { col: [255, 80, 220], n: .4, sz: 14, g: .02 },
+  init() { this.c = Array.from({ length: 22 }, (_, i) => ({ x: (i + .5) / 22, y: Math.random(), v: rnd(.004, .012) })); this.gl = 0; this.ng = 1500; this.go = 0; },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(235,150,255)', .55 * k); tint('screen', 'rgb(0,40,70)', .22 * k); vignette(.5 * k, '30,0,40');
+    const hor = H * .66; const fg = ctx.createLinearGradient(0, hor, 0, H); fg.addColorStop(0, 'rgba(30,0,60,0)'); fg.addColorStop(1, `rgba(30,0,60,${.5 * k})`); ctx.fillStyle = fg; ctx.fillRect(0, hor, W, H - hor);
+    lightOn(); ctx.lineWidth = 1.5; const sh = (t / 1400) % 1;
+    for (let j = 0; j < 9; j++) { const f = ((j + sh) / 9), y = hor + (H - hor) * f * f; ctx.strokeStyle = rgbaS([255, 60, 200], (.2 + .6 * f) * k); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    for (let i = -10; i <= 10; i++) { ctx.strokeStyle = rgbaS([40, 230, 255], .5 * k); ctx.beginPath(); ctx.moveTo(W / 2 + i * W * .02, hor); ctx.lineTo(W / 2 + i * W * .27, H); ctx.stroke(); }
+    ctx.strokeStyle = rgbaS([255, 60, 200], .7 * k); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, hor); ctx.lineTo(W, hor); ctx.stroke();
+    ctx.font = '700 14px ui-monospace,Menlo,monospace'; ctx.textAlign = 'center';
+    for (const c of this.c) { c.y += c.v * dt; if (c.y > 1.4) { c.y = -.1; c.v = rnd(.004, .012); } for (let i = 0; i < 9; i++) { const y = c.y * H - i * 16; if (y < 0 || y > H * .66) continue; ctx.fillStyle = i === 0 ? `rgba(220,255,255,${k})` : `rgba(40,255,200,${(1 - i / 9) * .6 * k})`; ctx.fillText(String.fromCharCode(0x30 + ((c.x * 977 + i * 31 + (t / 120 | 0)) % 10 | 0)), c.x * W, y); } }
+    lightOff(); ctx.textAlign = 'start';
+    ctx.fillStyle = scanPattern(); ctx.globalAlpha = k; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
+    this.ng -= 16.7 * dt; if (this.ng < 0) { this.ng = rnd(1800, 4200); this.go = 8; }
+    if (this.go > 0) { this.go -= dt; for (let i = 0; i < 3; i++) { const y = rnd(0, H * .8), hh = rnd(8, 40), dx = rnd(-24, 24); ctx.drawImage(cv, 0, y, W, hh, dx, y, W, hh); ctx.fillStyle = `rgba(${i % 2 ? '255,0,160' : '0,255,230'},.18)`; ctx.fillRect(0, y, W, hh); } }
+  }
+});
+
+addWorld('ocean', 'بحر', 'Ocean', {
+  tip: { col: [200, 245, 255], n: .35, sz: 12, g: -.05, vy: -.5 },
+  init() {
+    this.b = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), r: rnd(2, 8), ph: rnd(0, 9), v: rnd(.0008, .003) }));
+    this.f = Array.from({ length: 9 }, (_, i) => ({ x: Math.random() * W, y: H * rnd(.2, .8), vx: rnd(1, 2) * (Math.random() < .5 ? -1 : 1), vy: 0, s: rnd(.7, 1.3), col: i % 3 === 0 ? '#ff9a3c' : i % 3 === 1 ? '#ffd23c' : '#4ad0ff', ph: rnd(0, 9) }));
+  },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(90,200,210)', .62 * k); const dg = ctx.createLinearGradient(0, 0, 0, H); dg.addColorStop(0, 'rgba(0,70,100,0)'); dg.addColorStop(1, `rgba(0,25,60,${.55 * k})`); ctx.fillStyle = dg; ctx.fillRect(0, 0, W, H);
+    lightOn();
+    for (let i = 0; i < 6; i++) { const x = W * (.05 + i * .19) + Math.sin(t / 2500 + i) * 30, a = (.08 + .05 * Math.sin(t / 1500 + i * 1.7)) * k; const g = ctx.createLinearGradient(x, 0, x + W * .15, H * .9); g.addColorStop(0, `rgba(200,255,255,${a})`); g.addColorStop(1, 'rgba(200,255,255,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - 10, 0); ctx.lineTo(x + 50, 0); ctx.lineTo(x + W * .2, H * .9); ctx.lineTo(x + W * .05, H * .9); ctx.fill(); }
+    ctx.strokeStyle = `rgba(200,255,255,${.09 * k})`; ctx.lineWidth = 2; for (let j = 0; j < 9; j++) { ctx.beginPath(); for (let x = 0; x <= W; x += 14) { const y = H * (.08 + j * .1) + Math.sin(x / 40 + t / 600 + j * 2) * 12 + Math.sin(x / 90 - t / 900 + j) * 10; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke(); }
+    lightOff();
+    const tgt = hands.length ? hands[0][8] : null;
+    for (const f of this.f) {
+      if (tgt) { f.vx += Math.sign(tgt.x - f.x) * .05 * dt; f.vy += (tgt.y - f.y) * .0014 * dt; } else { f.vy += Math.sin(t / 900 + f.ph) * .02 * dt; }
+      f.vx = clamp(f.vx, -3.2, 3.2); f.vy *= .96; f.x += f.vx * dt; f.y += f.vy * dt; if (!tgt) { if (f.x < -60) f.x = W + 60; if (f.x > W + 60) f.x = -60; } f.y = clamp(f.y, H * .1, H * .9);
+      const L = 26 * f.s * W / 360, dir = f.vx >= 0 ? 1 : -1, wag = Math.sin(t / 110 + f.ph) * .35;
+      ctx.save(); ctx.translate(f.x, f.y); ctx.scale(dir, 1); ctx.globalAlpha = .92 * k; ctx.fillStyle = f.col;
+      ctx.beginPath(); ctx.ellipse(0, 0, L, L * .5, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-L * .8, 0); ctx.lineTo(-L * 1.5, -L * (.5 + wag)); ctx.lineTo(-L * 1.5, L * (.5 - wag)); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.beginPath(); ctx.ellipse(L * .1, -L * .18, L * .55, L * .12, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(L * .55, -L * .1, L * .12, 0, TAU); ctx.fill(); ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(L * .58, -L * .1, L * .06, 0, TAU); ctx.fill(); ctx.restore();
+    }
+    for (const b of this.b) { b.y -= b.v * dt; if (b.y < -.03) { b.y = 1.03; b.x = Math.random(); } const x = (b.x + Math.sin(t / 700 + b.ph) * .015) * W, y = b.y * H; ctx.strokeStyle = `rgba(220,255,255,${.55 * k})`; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(x, y, b.r, 0, TAU); ctx.stroke(); ctx.fillStyle = `rgba(255,255,255,${.7 * k})`; ctx.beginPath(); ctx.arc(x - b.r * .3, y - b.r * .3, b.r * .25, 0, TAU); ctx.fill(); }
+  }
+});
+
+addWorld('sunset', 'غروب', 'Sunset', {
+  tip: { col: [255, 200, 90], n: .35, sz: 14, g: -.01 },
+  init() { this.d = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), ph: rnd(0, 9), r: rnd(1, 3) })); },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(255,190,130)', .55 * k); const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, `rgba(255,110,40,${.35 * k})`); g.addColorStop(.6, 'rgba(255,150,60,0)'); g.addColorStop(1, `rgba(120,40,70,${.25 * k})`); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over';
+    const sx = W * .22, sy = H * .2; lightOn(); glow(sx, sy, W * .75, [255, 140, 50], .5 * k); glow(sx, sy, W * .22, [255, 230, 160], .9 * k);
+    const cx = W / 2, cy = H / 2; [[.5, 18, [255, 200, 120], .16], [.9, 30, [255, 120, 80], .12], [1.3, 12, [120, 255, 200], .1], [1.7, 40, [255, 160, 60], .1], [2.1, 16, [255, 255, 200], .14]].forEach(([u, r, c, a]) => glow(sx + (cx - sx) * u, sy + (cy - sy) * u, r, c, a * k));
+    for (const d of this.d) { d.y -= .0003 * dt; d.x += Math.sin(t / 1500 + d.ph) * .0003 * dt; if (d.y < -.02) { d.y = 1.02; d.x = Math.random(); } glow(d.x * W, d.y * H, d.r * 5, [255, 220, 150], (.2 + .3 * Math.sin(t / 600 + d.ph)) * k); }
+    lightOff(); vignette(.35 * k, '60,10,30');
+  }
+});
+
+addWorld('space', 'فضاء', 'Space', {
+  tip: { col: [190, 160, 255], n: .35, sz: 14, g: 0 },
+  init() { this.s = Array.from({ length: 170 }, () => ({ x: Math.random(), y: Math.random(), z: Math.random(), ph: rnd(0, 9) })); this.cm = { life: 99 }; this.nc = 1500; },
+  draw(t, dt, k) {
+    tint('multiply', 'rgb(45,45,100)', .8 * k); tint('screen', 'rgb(10,5,40)', .35 * k);
+    lightOn(); glow(W * .2, H * .3, W * .6, [120, 40, 200], .22 * k); glow(W * .8, H * .65, W * .55, [30, 90, 220], .2 * k);
+    for (const s of this.s) { s.x -= (.00006 + .0003 * s.z) * dt; if (s.x < -.02) { s.x = 1.02; s.y = Math.random(); } glow(s.x * W, s.y * H, (1 + 3 * s.z) * 2, [255, 255, 255], (.3 + .6 * Math.abs(Math.sin(t / 800 + s.ph))) * k); }
+    lightOff();
+    const px = W * .78, py = H * .2, pr = W * .12; ctx.globalAlpha = k;
+    ctx.strokeStyle = 'rgba(230,200,150,.55)'; ctx.lineWidth = pr * .16; ctx.beginPath(); ctx.ellipse(px, py, pr * 1.8, pr * .45, -.35, Math.PI, TAU); ctx.stroke();
+    const pg = ctx.createRadialGradient(px - pr * .4, py - pr * .4, pr * .1, px, py, pr); pg.addColorStop(0, '#ffd9a0'); pg.addColorStop(.6, '#c8742f'); pg.addColorStop(1, '#4a2210'); ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(px, py, pr * 1.8, pr * .45, -.35, 0, Math.PI); ctx.stroke(); ctx.globalAlpha = 1;
+    this.nc -= 16.7 * dt; if (this.nc < 0) { this.nc = rnd(2500, 5500); this.cm = { x: rnd(.5, 1) * W, y: rnd(0, .4) * H, life: 0 }; }
+    const c = this.cm; if (c.life < 40) { c.life += dt; const u = c.life / 40; lightOn(); ctx.strokeStyle = `rgba(190,220,255,${(1 - u) * k})`; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(c.x - u * 300, c.y + u * 140); ctx.lineTo(c.x - u * 300 + 90, c.y + u * 140 - 42); ctx.stroke(); lightOff(); }
+    hands.forEach(h => { if (openness(h) < .45) return; const s = handSize(h), u = upVec(h), x = h[9].x + u.x * s * 1.5, y = h[9].y + u.y * s * 1.5, r = s * .36, a = t / 650;
+      const orbit = front => { const ox = x + Math.cos(a) * s * .8, oy = y + Math.sin(a) * s * .26, dep = Math.sin(a) > 0; if (dep !== front) return; ctx.fillStyle = '#d8dce8'; ctx.beginPath(); ctx.arc(ox, oy, r * .26, 0, TAU); ctx.fill(); };
+      orbit(false); lightOn(); glow(x, y, r * 2.2, [80, 160, 255], .35 * k); lightOff(); const g = ctx.createRadialGradient(x - r * .4, y - r * .4, r * .1, x, y, r); g.addColorStop(0, '#9be8ff'); g.addColorStop(.5, '#2a7fd0'); g.addColorStop(1, '#0b2050'); ctx.fillStyle = g; ctx.globalAlpha = k; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; orbit(true); });
+  }
+});
+
+/* ----- the controller ----- */
+const WS = { cur: null, prev: null, k: 0, kp: 0, label: 0, menuA: 0, icons: [], dwellId: null, dwellT: 0, pinchOn: false, pinchAt: 0 };
+function worldById(id) { return WORLDS.find(w => w.id === id) || null; }
+function selectWorld(id) {
+  const w = id === 'off' ? null : worldById(id); if (w === WS.cur) return;
+  WS.prev = WS.cur; WS.kp = WS.k; WS.cur = w; WS.k = 0; WP.length = 0; WS.label = 2200; WS.labelTxt = w ? w.ar + ' · ' + w.en : 'Off';
+  if (w && !w.ready) { w.init(); w.ready = true; }
+}
+function nextWorld() { const i = WS.cur ? WORLDS.indexOf(WS.cur) : -1; selectWorld(WORLDS[(i + 1) % WORLDS.length].id); }
+window.__setWorld = selectWorld;
+
+function menuHand() { let m = hands[0]; for (const h of hands) if (openness(h) > openness(m)) m = h; return m; }
+function drawMenu(t, dt) {
+  WS.icons = [];
+  const mh = hands.length ? menuHand() : null, want = mh && openness(mh) > .45 && handSize(mh) > 40 ? 1 : 0;
+  WS.menuA += (want - WS.menuA) * .18 * Math.min(2, dt); if (WS.menuA < .03 || !mh) return;
+  const s = handSize(mh), c = mh[9], items = WORLDS.map(w => w.id).concat('off'), n = items.length, A = WS.menuA;
+  const R = Math.max(s * 1.55, W * .26), r = clamp(s * .3, 20, 32), rot = -Math.PI / 2 + t / 6000 * 0;
+  items.forEach((id, i) => {
+    const a = rot + i * TAU / n; let x = c.x + Math.cos(a) * R * A, y = c.y + Math.sin(a) * R * A; x = clamp(x, r + 4, W - r - 4); y = clamp(y, r + 40, H - r - 70);
+    WS.icons.push({ id, x, y, r });
+  });
+  const sel = [], others = hands.filter(h => h !== mh); others.forEach(h => sel.push(h[8]));
+  let hot = null; if (!TEST) for (const p of sel) for (const ic of WS.icons) if (Math.hypot(p.x - ic.x, p.y - ic.y) < ic.r * 1.5) hot = ic.id;
+  if (hot && hot === WS.dwellId) WS.dwellT += dt * 16.7; else { WS.dwellId = hot; WS.dwellT = 0; }
+  if (hot && WS.dwellT > 650) { selectWorld(hot); WS.dwellT = -1500; }
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const ic of WS.icons) {
+    const active = (WS.cur ? WS.cur.id : 'off') === ic.id, hv = hot === ic.id;
+    ctx.globalAlpha = A; ctx.fillStyle = 'rgba(8,20,35,.62)'; ctx.beginPath(); ctx.arc(ic.x, ic.y, ic.r * (hv ? 1.2 : 1), 0, TAU); ctx.fill();
+    ctx.strokeStyle = active ? '#ffe27a' : hv ? '#fff' : 'rgba(130,225,255,.9)'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = active ? 3 : 1.8; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = active || hv ? 14 : 8; ctx.beginPath(); ctx.arc(ic.x, ic.y, ic.r * (hv ? 1.2 : 1), 0, TAU); ctx.stroke();
+    ctx.save(); ctx.translate(ic.x, ic.y); ctx.lineWidth = 2; ctx.shadowBlur = 6; ICONS[ic.id](ctx, ic.r * .52); ctx.restore();
+    if (hv && WS.dwellT > 0) { ctx.shadowBlur = 0; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.arc(ic.x, ic.y, ic.r * 1.35, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(WS.dwellT / 650, 0, 1)); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+
+FX.world = {
+  enter() { if (!WS.cur && !WS.inited) { WS.inited = true; if (!TEST) { WORLDS.forEach(w => { if (!w.ready) { w.init(); w.ready = true; } }); } } },
+  tap(x, y) {
+    if (x !== undefined) for (const ic of WS.icons) if (Math.hypot(x - ic.x, y - ic.y) < ic.r * 1.4) { selectWorld(ic.id); return; }
+    nextWorld();
+  },
+  draw(t, dt) {
+    const step = .035 * dt;
+    if (WS.prev) { WS.kp -= step * 1.2; if (WS.kp <= 0) WS.prev = null; else { WS.prev.draw(t, dt, WS.kp); } }
+    if (WS.cur) { WS.k = Math.min(1, WS.k + step); WS.cur.draw(t, dt, WS.k); emitTips(WS.cur, dt); drawTipParticles(dt); }
+    // pinch with a single hand = next world
+    if (hands.length === 1 && !TEST) {
+      const h = hands[0], p = dist(h[4], h[8]) / (handSize(h) || 1);
+      if (p < .2 && !WS.pinchOn && t - WS.pinchAt > 900) { WS.pinchOn = true; WS.pinchAt = t; nextWorld(); } else if (p > .4) WS.pinchOn = false;
+    }
+    drawMenu(t, dt);
+    if (WS.label > 0) { WS.label -= dt * 16.7; ctx.save(); ctx.globalAlpha = clamp(WS.label / 400, 0, 1); ctx.fillStyle = 'rgba(0,0,0,.5)'; const w = W * .5; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(W / 2 - w / 2, H * .07, w, 36, 18) : ctx.rect(W / 2 - w / 2, H * .07, w, 36); ctx.fill(); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = '700 17px -apple-system,sans-serif'; ctx.fillText(WS.labelTxt, W / 2, H * .07 + 24); ctx.restore(); }
+    if (!WS.cur && WS.label <= 0 && !hands.length) { ctx.save(); ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.textAlign = 'center'; ctx.font = '700 ' + Math.round(W * .042) + 'px -apple-system,sans-serif'; ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 8; ctx.fillText('افتح كفك قدام الكاميرا', W / 2, H * .13); ctx.restore(); }
+  }
+};
+
+/* ---- 90-boot.js ---- */
+/* ================= boot: render loop, camera, record ================= */
+let last = performance.now(), stream = null, rec = null, chunks = [];
+
+function buildTestState(t) {
+  const two = ['orb', 'dna', 'harp'].includes(mode), need = MODE[mode].need;
+  got.hands = got.seg = got.face = true;
+  if (!need.includes('hands')) { hands = []; return; }
+  const s = W * .30, sweep = mode === 'harp' ? Math.sin(t / 650) * W * .26 : 0;
+  if (two) {
+    let gap = W * .22;
+    if (mode === 'orb') { const ph = (t / 1000) % 8; gap = ph < 5 ? W * (.12 + .26 * Math.min(1, ph / 3)) : W * (.38 - .3 * Math.min(1, (ph - 5) / .25)); }
+    hands = [testHand(W * .5 - gap + sweep, H * .6, s * .8, false, t), testHand(W * .5 + gap + sweep, H * .6, s * .8, true, t)];
+  } else hands = [testHand(W * .5, H * .55, s, false, t)];
+}
+
+function render(t) {
+  const dt = Math.min(50, t - last) / 16.67; last = t;
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  if (TEST) buildTestState(t);
+  const fx = FX[mode];
+  if (!fx || !fx.own) drawBase();
+  if (fx && fx.draw) fx.draw(t, dt);
+  if (MODE[mode].need[0] === 'hands' && MODE[mode].need.length === 1 && !hands.length && got.hands && !TEST && mode !== 'world') {
+    ctx.save(); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.textAlign = 'center'; ctx.font = '600 ' + Math.round(W * .036) + 'px -apple-system,sans-serif';
+    ctx.fillText('Show your open hand', W / 2, H * .16); ctx.restore();
+  }
+  requestAnimationFrame(render);
+}
+
+let busy = false, errShown = false, rr = 0;
+async function track() {
+  if (!busy && video.readyState >= 2) {
+    busy = true;
+    const need = MODE[mode].need, name = need[rr++ % need.length];
+    try { ensure(name); await models[name].send({ image: video }); }
+    catch (e) { if (!errShown) { errShown = true; banner('Tracking error: ' + (e && e.message || e), 0); } }
+    busy = false;
+  }
+  requestAnimationFrame(track);
+}
+
+const msg = t => { $('msg').textContent = t; $('msg').classList.remove('err'); };
+const fail = t => { $('msg').textContent = t; $('msg').classList.add('err'); $('go').disabled = false; };
+
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  try { initAudio(); } catch (e) {}                       // must happen inside the tap
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return fail('Camera is not available here. Open it from an https link in Safari or Chrome.');
+  msg('Asking for camera…');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) { return fail('Camera permission was blocked. Allow it and try again.'); }
+  video.srcObject = stream; await video.play();
+  W = video.videoWidth || 720; H = video.videoHeight || 1280;
+  cv.width = W; cv.height = H; mh = Math.round(mw * H / W); maskC.height = mh;
+  $('intro').style.display = 'none';
+  setMode(mode);
+  requestAnimationFrame(render); track();
+};
+
+cv.addEventListener('pointerdown', e => { const fx = FX[mode]; if (!fx || !fx.tap) return; const r = cv.getBoundingClientRect(); fx.tap((e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height); });
+
+/* ---------- record / photo / fullscreen ---------- */
+$('rec').onclick = () => {
+  if (rec && rec.state === 'recording') { rec.stop(); return; }
+  const types = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'];
+  const mt = types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+  try {
+    const st = cv.captureStream(30);
+    if (typeof audioDest !== 'undefined' && audioDest) audioDest.stream.getAudioTracks().forEach(tr => st.addTrack(tr));
+    rec = new MediaRecorder(st, mt ? { mimeType: mt, videoBitsPerSecond: 8e6 } : undefined);
+  } catch (e) { return toast('Recording is not supported in this browser.'); }
+  chunks = [];
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    $('rec').classList.remove('live');
+    const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    const url = URL.createObjectURL(blob), ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    toast('Saved <a href="' + url + '" download="hand-fx-' + Date.now() + '.' + ext + '">Download clip</a>', 15000);
+  };
+  rec.start(); $('rec').classList.add('live');
+};
+$('snapbtn').onclick = () => cv.toBlob(b => {
+  const url = URL.createObjectURL(b);
+  toast('Photo <a href="' + url + '" download="hand-fx-' + Date.now() + '.png">Download</a>', 10000);
+}, 'image/png');
+$('fs').onclick = () => { const d = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (d.requestFullscreen || d.webkitRequestFullscreen).call(d)); };
+
+if (TEST) {
+  $('intro').style.display = 'none';
+  cv.width = W; cv.height = H;
+  window.__setMode = setMode;
+  if (FX[mode] && FX[mode].enter) FX[mode].enter();
+  requestAnimationFrame(render);
+}
+
+})();
+</script>
+</body>
+</html>

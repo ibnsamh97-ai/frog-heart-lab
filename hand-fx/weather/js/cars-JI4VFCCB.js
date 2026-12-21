@@ -1,1 +1,0 @@
-var t=class{constructor(o){this.o=o}load(){this.o.onStatus&&this.o.onStatus("\u0641\u0627\u062D\u0635 \u0627\u0644\u0633\u064A\u0627\u0631\u0627\u062A \u064A\u062A\u062C\u0647\u0632\u2026")}tick(){}draw(){}tap(){}};export{t as CarScanner};
