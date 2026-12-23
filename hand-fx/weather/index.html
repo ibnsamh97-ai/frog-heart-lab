@@ -32,7 +32,14 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-appl
 #intro h1{margin:0;font-size:30px;letter-spacing:.5px}
 #intro .sub{opacity:.75;font-size:14px;margin-top:-6px}
 #intro ul{list-style:none;padding:0;margin:6px 0;font-size:15px;line-height:2;opacity:.92}
-#go{margin-top:6px;border:0;background:#fff;color:#111;font-size:19px;font-weight:800;padding:14px 46px;border-radius:30px}
+#go{border:0;background:none;color:#cfe3f5;font-size:15px;padding:10px 24px;text-decoration:underline;text-underline-offset:4px}
+#pick{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:min(340px,86vw);margin-top:6px}
+#pick button{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.09);color:#fff;border-radius:18px;padding:13px 12px;font:700 16px/1.2 inherit;font-family:inherit;display:flex;align-items:center;gap:10px}
+#pick button:active{background:rgba(255,255,255,.22)}
+#pick span{font-size:24px}
+#load{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 112px);display:none;padding:8px 14px;border-radius:16px;font-size:13px;font-weight:600;max-width:88%;text-align:center;z-index:3;pointer-events:none}
+#repBtn{margin-top:8px;border:0;border-radius:14px;padding:9px 14px;font:700 14px inherit;font-family:inherit;background:#fff;color:#111}
+#rep{display:none;white-space:pre-wrap;direction:ltr;text-align:left;font:11px/1.5 ui-monospace,monospace;-webkit-user-select:text;user-select:text;max-height:30vh;overflow:auto}
 #msg{min-height:20px;font-size:14px;color:#ffb4a8;max-width:90%}
 #helpBox{position:fixed;inset:auto 12px calc(env(safe-area-inset-bottom) + 76px) 12px;display:none;padding:14px 16px;border-radius:20px;font-size:14px;line-height:1.9;z-index:5}
 #helpBox b{color:#9ff0ff}
@@ -48,6 +55,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-appl
 </div>
 <div id="hint" class="glass"></div>
 <div id="toast" class="glass"></div>
+<div id="load" class="glass"></div>
 <button id="save" class="glass">⬇️ احفظ الفيديو</button>
 <button id="bgBtn" class="glass">📷 احفظ الخلفية</button>
 <div id="bar" class="glass"></div>
@@ -61,24 +69,25 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-appl
 <b>👻 اختفاء:</b> اطلع من الكادر حتى يصوّر الخلفية وحده، ارجع واقبض إيدك تختفي، اقبضها مرة ثانية ترجع. الأحسن الجوال يكون مسنود.<br>
 <b>⛈️ الطقس:</b> رعد، مطر، ثلج، جليد، ضباب، غيوم، عجاج، حر.<br>
 <b>🚗 سيارات:</b> وجّه الكاميرا على الشارع.<br>
+<button id="repBtn">📋 ما يشتغل زين؟ انسخ تقرير</button><div id="rep"></div>
 <span style="font-size:11px;opacity:.6;direction:ltr;display:block">Bones &amp; organs: BodyParts3D © The Database Center for Life Science, <a style="color:inherit" href="https://creativecommons.org/licenses/by-sa/2.1/jp/deed.en">CC BY-SA 2.1 JP</a> (simplified)</span>
 </div>
 <div id="intro">
   <h1>عدسة السحر ✨</h1>
   <div class="sub">Magic Lens</div>
-  <ul>
-    <li>🦴 أشعة إكس على إيدك · 💀 جمجمة وقفص صدري على الوجه</li>
-    <li>🔥 نار بالإيد · ⚡ كهربا وصواعق · 🎵 قانون تعزف عليه</li>
-    <li>👻 تختفي بالكامل · ⛈️ طقس حقيقي على الشارع · 🚗 سيارات</li>
-    <li>✌️ القائمة بإشارة إصبعين</li>
-  </ul>
-  <button id="go">ابدأ</button>
+  <div id="pick">
+    <button data-m="xray"><span>🦴</span>أشعة الإيد</button><button data-m="fire"><span>🔥</span>نار بالإيد</button>
+    <button data-m="elec"><span>⚡</span>كهربا</button><button data-m="facex"><span>💀</span>جمجمة</button>
+    <button data-m="cloak"><span>👻</span>اختفاء</button><button data-m="qanun"><span>🎵</span>قانون</button>
+    <button data-m="storm"><span>⛈️</span>رعد ومطر</button><button data-m="cars"><span>🚗</span>سيارات</button>
+  </div>
+  <button id="go">بس الكاميرا</button>
   <div id="msg"></div>
   <div style="font-size:12px;opacity:.55;max-width:300px;line-height:1.6">اسمح بالكاميرا وحساس الحركة. شغّل الصوت (طفي الصامت) حتى تسمع الرعد والمطر.</div>
 </div>
 <div id="dbg" style="display:none"></div>
 <script src="mp/hands/hands.js"></script>
 <script>if(location.search.includes('debug'))document.getElementById('dbg').style.display='block'</script>
-<script type="module" src="js/main.js?v=7"></script>
+<script type="module" src="js/main.js?v=8"></script>
 </body>
 </html>
